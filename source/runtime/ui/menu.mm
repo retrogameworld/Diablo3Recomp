@@ -42,6 +42,7 @@ extern "C" {
 #include "../hle.h"
 #include "../settings.h"
 #include "../hle/d3_mods.h"
+#include "../d3_ps4tex.h"
 #include "menu.h"
 void input_reset(void);
 void save_editor_draw(float scale);  // save_editor.mm
@@ -102,10 +103,13 @@ extern "C" void menu_request_open(void) { g_open_request.store(true); }
 // restart"). The settings the game reads only as it starts (the Mods tab: season, buffs, cheats, speeds, legendary drops;
 // the game's own blur filter): closing the menu with one of them changed from what the game started with asks Restart
 // Now (the game quits and a new copy starts: runtime/main.c rt_quit_exit) or Later (asked again only after another change).
-struct RestartSet { long long v[11]; };
+extern "C" int fs_ps4tex_count(char *out, size_t n);  // (services/fs.c: PS4 textures)
+struct RestartSet { long long v[16]; };
 static RestartSet restart_set_now(void) {
     return {{g_settings.d3_season, g_settings.d3_buffs, g_settings.d3_cheats, g_settings.d3_loot, g_settings.d3_move,
-             g_settings.d3_atk, g_settings.game_fxaa, g_settings.d3_xp, g_settings.d3_gold, g_settings.d3_stash, g_settings.d3_mats}};
+             g_settings.d3_atk, g_settings.game_fxaa, g_settings.d3_xp, g_settings.d3_gold, g_settings.d3_stash, g_settings.d3_mats,
+             g_settings.ps4_textures, g_settings.d3_extras, g_settings.d3_item_level, g_settings.d3_wide,
+             g_settings.d3_text_size}};
 }
 static bool restart_same(const RestartSet &a, const RestartSet &b) { return !memcmp(a.v, b.v, sizeof a.v); }
 static RestartSet g_restart_started, g_restart_asked;  // (as the game started; as last answered with Later)
@@ -725,7 +729,13 @@ static void tab_display(void) {
     opt_begin("##video", scale);
     opt_section("Display");
     const char *aspects[] = {"Unlocked", "Original 16:9"};
-    if (!game_is_d3())  // (Diablo III: always 16:9 for now - hle/widescreen.c widescreen_allowed)
+    if (game_is_d3()) {  // (GitHub #8: the game itself told a wider screen - hle/widescreen.c d3_wide_width)
+        static const char *wa[] = {"Original 16:9", "Fill window"};
+        opt_choice("Aspect ratio", &g_settings.d3_wide, wa, 2, 0,
+                   "Fill window: on a screen wider than 16:9 (ultrawide 21:9, 32:9) the game shows more of the world "
+                   "at the sides, nothing stretched, and the HUD moves to the screen edges. Original 16:9: as on the "
+                   "Switch, with bars on a wider screen. Taller screens (16:10) keep 16:9. Applies after a restart.");
+    } else
     opt_choice("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
                game_is_d3() ? "Unlocked: the view fills the window, so wider screens show more of the world, up to "
                               "ultrawide. Original 16:9: the game's own framing, with bars."
@@ -817,13 +827,12 @@ static void tab_display(void) {
             // (the tester 2026-11-17: 60 is the default; 120 stays as an option with a warning - the game steps its world 60
             // times a second and moving characters can show a double image at 120, hle/d3_clock.c, hle/d3_monitor.c)
             static const char *fr[] = {"60", "120", "240"};
-            static const char *fr_d3[] = {"60", "120 (experimental)"};
+            // (2026-12-08: the double image is fixed - d3_clock.c d3_actor_time, gen patch #25)
+            static const char *fr_d3[] = {"60", "120"};
             int fi = g_settings.frame_rate >= 240 ? 2 : g_settings.frame_rate >= 120 ? 1 : 0;
             if (opt_choice("Frame rate", &fi, d3fixed ? fr_d3 : fr, d3fixed ? 2 : 3, 0,
-                           d3fixed ? "Frames a second. 60 is what the game was made for and the recommended setting.\n\n"
-                                     "120 is smoother on a fast screen and needs a strong PC, but it is experimental: "
-                                     "moving characters can show ghosting (a double image) now and then. The game "
-                                     "corrects it by itself within about a second; if it bothers you, use 60."
+                           d3fixed ? "Frames a second. 60 is what the game was made for. 120 is smoother on a fast "
+                                     "screen (120 Hz or more) and needs a stronger PC."
                                    : "Frames a second. 120 and 240 are smoother on a fast screen and need a strong PC; pick one "
                                      "your screen shows (its refresh rate or half of it)."))
                 g_settings.frame_rate = fi == 2 ? 240 : fi == 1 ? 120 : 60;
@@ -831,6 +840,69 @@ static void tab_display(void) {
         static const char *hd[] = {"Off", "On"};
         opt_choice("HD textures", &g_settings.hd_textures, hd, 2, 1,
                    "AI-upscaled textures from the hdtex folder. Changes show as new areas load.");
+        if (game_is_d3()) {  // (idea from NSD3Recomp, own code: services/fs.c fs_ps4tex_count, tools/textures/d3_ps4_textures.py)
+            static uint64_t checked;
+            static int have;
+            static char dir[1100];
+            if (!checked || SDL_GetTicks() - checked > 2000) {
+                have = fs_ps4tex_count(dir, sizeof dir);
+                checked = SDL_GetTicks();
+            }
+            static char desc[1600];
+            snprintf(desc, sizeof desc,
+                     "Sharper textures converted from your own PS4 copy of the game (many are twice the Switch's size). "
+                     "Where a texture has no PS4 version, the Switch's is used. Uses more memory. Applies after a "
+                     "restart.%s%s",
+                     have ? "" : "\n\nNot set up yet: no converted PS4 textures (PS4Textures_*.cpk) in ",
+                     have ? "" : dir);
+            if (!have) opt_disable_next();
+            opt_choice("PS4 textures", &g_settings.ps4_textures, hd, 2, 0, desc);
+            // (runtime/d3_ps4tex.c) converts the player's own PS4 copy into dir, on this PC only
+            static std::atomic<int> cstate{0};  // 0 idle, 1 picking / converting, 2 done, 3 failed
+            static std::atomic<int> cpct{0};
+            static char cwhy[300];
+            int cs = cstate.load();
+            char cval[64];
+            if (cs == 1) snprintf(cval, sizeof cval, "Converting... %d%%", cpct.load());
+            else snprintf(cval, sizeof cval, "%s", cs == 2 ? "Done" : cs == 3 ? "Failed" : have ? "Convert again" : "Convert");
+            if (opt_action("Convert PS4 textures", cval,
+                           cs == 3 ? cwhy
+                                   : "Press, then pick the folder with the texture archives from your own PS4 copy of "
+                                     "Diablo III. Only these are needed (about 12 GB): Act1.cpk to Act5.cpk and "
+                                     "ClientCommon.cpk from the game, and the Patch*.cpk files from its update - in one "
+                                     "folder, or as the copy's own CPKs and Update\\CPKs folders (you can pick several "
+                                     "folders; the newest patch wins). The larger textures are written to the PS4 "
+                                     "textures folder of this PC, about 3 GB, in a minute or two; nothing is shared or "
+                                     "uploaded. Then turn on PS4 textures above.",
+                           false, false) && cs != 1) {
+                cstate = 1, cpct = 0;
+                SDL_ShowOpenFolderDialog(
+                    [](void *, const char *const *files, int) {
+                        if (!files || !files[0]) { cstate = 0; return; }
+                        std::vector<std::string> roots;
+                        for (int i = 0; files[i] && i < 8; i++) roots.push_back(files[i]);
+                        std::thread([roots] {
+                            std::vector<const char *> r;
+                            for (const auto &s : roots) r.push_back(s.c_str());
+                            char out[1100];
+                            fs_ps4tex_count(out, sizeof out);
+                            extern const char *g_romfs_dir;
+                            int n = d3_ps4tex_convert(r.data(), (int)r.size(), g_romfs_dir, out,
+                                                      [](double f, const char *msg, void *) {
+                                                          cpct = (int)(f * 100);
+                                                          if (msg && *msg) LOG("[ps4tex] %s\n", msg);
+                                                      },
+                                                      NULL, cwhy, sizeof cwhy);
+                            if (n > 0) LOG("[ps4tex] %d textures converted into %s\n", n, out);
+                            else if (n == 0) snprintf(cwhy, sizeof cwhy, "No larger textures were found in that folder: "
+                                                                         "is it a PS4 copy of Diablo III with a CPKs folder?");
+                            else LOG("[ps4tex] conversion failed: %s\n", cwhy);
+                            cstate = n > 0 ? 2 : 3;
+                        }).detach();
+                    },
+                    NULL, NULL, NULL, true);
+            }
+        }
         if (game_is_d3())  // (GitHub #40: GTAO from SanctuaryPort, added over the world - the Switch version draws no AO)
         {
             static const char *ao[] = {"Off", "Low", "High"};
@@ -838,11 +910,68 @@ static void tab_display(void) {
                        "Soft shadows where things meet: corners, under walls, between rocks (GTAO, from the "
                        "SanctuaryPort project). The Switch version has none of its own. Low: lighter, tighter "
                        "shadows. High: darker, wider. Costs some speed.");
+            {   // (idea from NSD3Recomp, own code: picture looks over the world, nvn/vulkan/looks.c)
+                static const char *lk[] = {"Off", "Vivid", "Gritty", "Black and white", "Sepia", "Warm", "Cold", "Bleached"};
+                opt_choice("Picture look", &g_settings.d3_look, lk, 8, 0,
+                           "Changes the colours of the world. Vivid: richer colours. Gritty: darker and dustier. "
+                           "Black and white: like an old film. Sepia: like an old brown photo. Warm: more golden. "
+                           "Cold: more blue. Bleached: pale, silvery and harsh. The menus and the interface keep "
+                           "their own colours.");
+                if (g_settings.d3_look)
+                    opt_int("Look strength", &g_settings.d3_look_strength, 10, 100, 10, 100, "%d%%",
+                            "How strongly the picture look changes the colours. 100% is the full look.");
+                opt_int("Distance haze", &g_settings.d3_fog, 0, 100, 10, 0, "%d%%",
+                        "A soft haze over things further away than the hero, so the world looks deeper. "
+                        "Costs a little speed.", "Off");
+                opt_int("Outlines", &g_settings.d3_depth_lines, 0, 100, 10, 0, "%d%%",
+                        "Dark lines around the edges of the hero, monsters and things, like a comic book. "
+                        "Costs a little speed.", "Off");
+                opt_int("Dark corners", &g_settings.d3_vignette, 0, 100, 10, 0, "%d%%",
+                        "Darkens the edges and corners of the picture, like an old camera lens.", "Off");
+                opt_int("Film grain", &g_settings.d3_grain, 0, 100, 10, 0, "%d%%",
+                        "A fine moving grain over the picture, like old film.", "Off");
+            }
+            {   // (idea from NSD3Recomp: forced anisotropic filtering, nvn/vulkan/textures.c)
+                static const char *af[] = {"Off", "2x", "4x", "8x", "16x"};
+                static const int afv[] = {0, 2, 4, 8, 16};
+                int ai = 0;
+                for (int i = 0; i < 5; i++) if (g_settings.aniso == afv[i]) ai = i;
+                if (opt_choice("Anisotropic filtering", &ai, af, 5, 0,
+                               "Keeps the ground and walls sharp where they lean away from the camera. Off: as the "
+                               "Switch version draws them. Higher costs a little speed. Applies after a restart."))
+                    g_settings.aniso = afv[ai];
+            }
+            {   // (idea from NSD3Recomp, own code: a sharper mip level on the world's samplers, nvn/vulkan/textures.c)
+                static const char *td[] = {"Normal", "Sharper", "Sharpest"};
+                opt_choice("Texture detail", &g_settings.d3_texdetail, td, 3, 0,
+                           "Keeps textures sharp further from the camera. Normal: as the Switch version draws them. "
+                           "Sharper and Sharpest can shimmer a little on fine patterns (Anisotropic filtering helps). "
+                           "Applies after a restart.");
+            }
+            // (idea from NSD3Recomp: the game's shadow map at 2048 instead of 1024, hle/d3_mods.c)
+            opt_toggle("Sharper shadows", &g_settings.d3_shadows, false,
+                       "Draws the shadows of the hero, monsters and things at twice the detail (a 2048 shadow map "
+                       "instead of the Switch's 1024): crisper edges. Uses about 130 MB more memory and a "
+                       "little speed. Applies after a restart.");
+            // (idea from NSD3Recomp, own code: VideoPrefs::GetUseLowFXMode reads off, hle/d3_mods.c)
+            opt_toggle("Full effects in co-op", &g_settings.d3_coopfx, false,
+                       "With 2 to 4 players on one screen the Switch version drops some spell and item effects to keep "
+                       "its speed. On: every effect stays, as with one player. Costs some speed in big fights. "
+                       "Applies after a restart.");
             // (GitHub #49: the camera moved back - hle/d3_mods.c zoom_pump, from Diablo III Mobile's hle_d3_zoom.c)
             opt_int("Camera zoom-out", &g_settings.d3_zoom, 100, 140, 5, 100, "%d%%",
                     "Moves the camera back to show more around the hero: the same angle, the interface keeps its "
                     "size. 100% is the Switch's camera, about 120% is as far as the PC version's. Takes effect at "
                     "once. More of the world on screen costs some speed.", nullptr);
+            {   // (work\nsd3\text_integration.md: a larger point size of the game's own fonts, hle/d3_mods.c text_pick)
+                static const char *ts[] = {"Normal", "Larger", "Largest"};
+                opt_choice("Text size", &g_settings.d3_text_size, ts, 3, 0,
+                           "Makes the game's own text bigger: the HUD, menus, item tooltips, quests and dialogue. "
+                           "Larger: about 15% bigger, Largest: about 30% (the game's fonts come in fixed sizes, so some "
+                           "text grows a little more or less). The boxes and buttons keep their size, so a long word can "
+                           "touch or pass a box's edge. Floating damage numbers keep their size. Normal: as on the "
+                           "Switch. Applies after a restart.");
+            }
         }
         if (game_is_d3()) {  // (the tester 2026-11-17: "give the player an option to extract the menu fonts from their pc copy")
             static std::atomic<int> state{0};  // 0 idle, 1 picking / reading, 2 done, 3 failed
@@ -886,6 +1015,27 @@ static void tab_display(void) {
         opt_text("Player name", g_settings.player_name, sizeof g_settings.player_name, "Your PC's user name",
                  "Your name in the game: shown under P1 on the main menu (on a Switch, your account's name - your heroes "
                  "keep their own names). Empty: this PC's user name. Shows from the next start of the game.");
+        {   // (couch co-op: services/acc.c - players 2-4 used to share player 1's save)
+            static const char *cs[] = {"Their own saves", "Player 1's heroes", "Guests"};
+            opt_choice("Players 2-4 save", &g_settings.d3_coop_saves, cs, 3, 0,
+                       "Couch co-op. Their own saves: like on a console, each extra player has their own heroes, stash and "
+                       "Paragon (a fresh account at first). Player 1's heroes: extra players pick from player 1's heroes, "
+                       "as before - but the stash, gold and Paragon are shared and whoever saves last wins, so don't use "
+                       "the same hero twice. Guests: extra players get a temporary hero and nothing they do is saved.");
+        }
+        // (the tester 2026-12-08: LAN co-op, home network only, off by default; idea from NSD3Recomp, own code: services/lan.c)
+        opt_section("LAN play");
+        opt_toggle("LAN play (home network)", &g_settings.lan_play, false,
+                   "Play together with other PCs running this game on your home network, through the game's own Local "
+                   "Communication mode. Host: main menu > Network Settings > Local Communication, then start your "
+                   "game. Join: in your game open the pause menu (Minus on a controller), press R (View Players "
+                   "Nearby), pick the host, Join Party, then Enter Game. Seasonal heroes play only with seasonal "
+                   "heroes. Every PC needs the same version and the same Mods settings (season, buffs, drops, "
+                   "multipliers). Windows asks to allow the game through its firewall: allow it for Private networks. "
+                   "Applies after a restart.");
+        opt_text("LAN addresses", g_settings.lan_peers, sizeof g_settings.lan_peers, "",
+                 "Only needed if the other PC doesn't show up: its address on your home network, for example "
+                 "192.168.1.20 (several: separate them with commas).");
         opt_end();
         return;
     }  // (the rows below are Link's Awakening's)
@@ -985,6 +1135,22 @@ static void tab_mods(void) {
         if (opt_toggle(d3_buff_label(i), &on, false, "A season buff or event, for every hero. Applies after a restart. Unless it is the season's own theme, the buff bar shows it as an empty green frame (the game has no picture)."))
             g_settings.d3_buffs = on ? g_settings.d3_buffs | 1u << i : g_settings.d3_buffs & ~(1u << i);
     }
+    // (ideas from NSD3Recomp, own code: d3_extras) comfort switches first, the cheat-like ones after the cheats
+    auto extras = [](bool want_comfort) {
+        for (int i = 0; i < D3_EXTRA_COUNT; i++) {
+            const char *desc = "";
+            int comfort = 0;
+            const char *label = d3_extra_info(i, &desc, &comfort);
+            if (!label || !*label || (comfort != 0) != want_comfort) continue;
+            char full[400];
+            snprintf(full, sizeof full, "%s Applies after a restart.", desc);
+            bool on = (g_settings.d3_extras >> i & 1) != 0;
+            if (opt_toggle(label, &on, false, full))
+                g_settings.d3_extras = on ? g_settings.d3_extras | 1u << i : g_settings.d3_extras & ~(1u << i);
+        }
+    };
+    opt_section("Comfort");
+    extras(true);
     opt_section("Cheats");
     for (int i = 0; i < D3_CHEAT_COUNT; i++) {
         const char *desc = "";
@@ -995,6 +1161,7 @@ static void tab_mods(void) {
         if (opt_toggle(label, &on, false, full))
             g_settings.d3_cheats = on ? g_settings.d3_cheats | 1u << i : g_settings.d3_cheats & ~(1u << i);
     }
+    extras(false);
     static const char *speeds[] = {"100%", "125%", "150%", "175%", "200%", "250%", "300%"};
     static const int speed_pct[] = {100, 125, 150, 175, 200, 250, 300};
     int mi = 0, ai = 0;
@@ -1006,6 +1173,10 @@ static void tab_mods(void) {
         g_settings.d3_move = speed_pct[mi];
     if (opt_choice("Attack Speed", &ai, speeds, 7, 0, "How fast heroes attack. 100% is the game's own. Applies after a restart."))
         g_settings.d3_atk = speed_pct[ai];
+    // (idea from NSD3Recomp, own code: LooteeInfo::InitializeFromACD, hle/d3_mods.c)
+    opt_int("Item Drop Level", &g_settings.d3_item_level, 0, 70, 1, 0, "Level %d",
+            "Monsters, chests and vendors drop items of this level, whatever level you or they are. Normal: the game's "
+            "own rules. Horadric caches, Kanai's Cube and Kadala keep theirs. Applies after a restart.", "Normal");
     {   // (GitHub #22) experience / gold multipliers and the stash size
         static char mnames[D3_MULT_COUNT][16];
         static const char *mults[D3_MULT_COUNT];

@@ -793,6 +793,10 @@ static void set_shaders(Cpu *c, int stride) {
         p->stages[stage].const_offset = *(const uint32_t *)(control + 0x700);
         p->stages[stage].const_size = *(const uint32_t *)(control + 0x6FC);
         p->stage_mask |= 1u << stage;
+        // Diablo III: a copy of the stage's code for the early builds / the shader measurements (shader_prep.h;
+        // only a memcpy here, the rest on a worker thread)
+        extern void shader_early_stage(const NvnShaderStage *s);
+        if (game_is_d3()) shader_early_stage(&p->stages[stage]);
     }
     RET(1);
 }

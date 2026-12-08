@@ -525,6 +525,23 @@ void plat_fatal_notice(void) {
     rt_crash_explain(text, sizeof text, g_log_path);
     if (!g_log_path[0]) return;
     fflush(stderr);
+    // (Diablo III; idea from NSD3Recomp, own code) Yes opens a ready-made GitHub bug report in the browser - nothing is
+    // sent until the player presses Submit there (crash_explain.c rt_crash_report_url)
+    extern bool game_is_d3(void);
+    extern bool rt_crash_report_url(char *out, size_t n, const char *log_path);
+    static char url[8192];
+    if (game_is_d3() && getenv("LARECOMP_HIDDEN") && rt_crash_report_url(url, sizeof url, g_log_path)) {
+        fprintf(stderr, "[crash] report link (%zu chars): %s\n", strlen(url), url);  // (hidden tests: no box)
+        fflush(stderr);
+    }
+    if (game_is_d3() && !getenv("LARECOMP_HIDDEN") && rt_crash_report_url(url, sizeof url, g_log_path)) {
+        size_t l = strlen(text);
+        snprintf(text + l, sizeof text - l, "\n\nReport it on GitHub? Yes opens a ready-made bug report in your browser "
+                                            "(nothing is sent until you press Submit there).");
+        if (MessageBoxA(NULL, text, "LAS Recomp", MB_ICONERROR | MB_YESNO) == IDYES)
+            ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
     MessageBoxA(NULL, text, "LAS Recomp", MB_ICONERROR | MB_OK);
 }
 

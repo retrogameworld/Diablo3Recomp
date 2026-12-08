@@ -23,7 +23,20 @@ The save editor that comes with each release (see [Save editor](#save-editor-d3-
 
 ![D3 Studio Recomp save editor](docs/images/save_editor.png)
 
-## What's new in v1.3.27 (2026-12-05)
+## What's new in v1.4.0 (2026-12-08)
+Many new options, all off by default (details in `CHANGELOG.txt`):
+- 120 fps without the double image on moving characters; no longer experimental.
+- Couch co-op: players 2-4 get their own saves (their own heroes, stash and Paragon).
+- PS4 textures made from your own PS4 copy (see [PS4 textures](#ps4-textures-optional)).
+- Ultrawide: Video > Aspect ratio > Fill window (21:9, 32:9). (#8)
+- LAN play on your home network (see [LAN play](#lan-play-home-network)).
+- Video: Texture detail, Sharper shadows, Full effects in co-op, Picture look, Distance haze, Outlines, Dark corners,
+  Film grain, Text size. Controls: Mouse, Stick dead zone, Stick sensitivity.
+- Mods: a Comfort group (no achievement pop-ups, hide HUD, auto-pickup of legendaries, ...) and three new cheats.
+- Fewer shader stutters on a first start.
+- (v1.3.27) Everything below.
+
+### v1.3.27 (2026-12-05)
 - New: the D3 Studio Recomp save editor, an extra download on the release page (based on jester's D3StudioFork).
 - New: a bonus save (11 level-70 heroes) on the release page, and how to bring your Switch save over: see [Saves](#saves).
 - Challenge and Reward popups show their picture and text again with Fast Gem Upgrades on. (#50)
@@ -253,7 +266,9 @@ The name the main menu shows for you is your Windows user name. To show another 
 - The game from the title screen on: hero creation, the campaign and saves
 - Couch co-op: extra controllers join from the main menu
 - Internal resolution from native and 720p up to 8K; FSR 1 upscaling with sharpening; SMAA
-- 60 fps (recommended) and 120 fps (experimental, see below)
+- 60 and 120 fps
+- Ultrawide screens (Video > Aspect ratio > Fill window)
+- Mouse (Controls > Mouse), LAN play between PCs on your home network
 - Borderless, exclusive full screen or windowed
 - PlayStation, Xbox or Nintendo button prompts and controller pictures, chosen by the controller in use or in PC
   Settings > Controls
@@ -285,15 +300,43 @@ All off by default; changes apply after a restart. Back up your saves before try
   game unlocks it after a solo greater rift). It needs the rift files from d3hack, which are not included here: copy
   the files from d3hack's `examples/config/d3hack-nx/rift_data` folder (`challengerift_config.dat` and
   `challengerift_00.dat` ...) into a folder named `challenge_rifts` inside the `data` folder. A new rift every week.
+- **Comfort:** No Achievement Pop-ups, Hide HUD, Hide Target Health Bar, Quiet Start, No Target Glow On Monsters,
+  No Red Outline On Monsters, Pick Up Legendaries Automatically, Darkening of Tristram Look (the event's pixel look in
+  every area).
+- **More cheats:** No Torment-Only Drops Limit, Permanent Nephalem Glory, Item Drop Level (the level of the items
+  that drop, 1-70).
+
+## PS4 textures (optional)
+Many of the game's textures are twice as large on the PS4. If you own the PS4 version, the game can build its larger
+textures from your copy, on your PC; nothing is shared or uploaded, and nothing from the PS4 copy is in this project.
+1. From your PS4 copy you need only these files (about 12 GB): `Act1.cpk` to `Act5.cpk` and `ClientCommon.cpk` from
+   the game, and the `Patch*.cpk` files from its update. Put them in one folder (or keep the copy's own `CPKs` and
+   `Update\CPKs` folders).
+2. PC Settings > Video > **Convert PS4 textures** > pick that folder (you can pick several; the newest patch wins). It
+   writes about 3 GB into the `ps4textures` folder (in `data\extracted`), in a minute or two.
+3. Turn on **PS4 textures** above it and restart. Textures the PS4 copy doesn't have stay the Switch's; turning the
+   option off goes back to the Switch's textures.
+
+## LAN play (home network)
+Play together with other PCs on your home network through the game's own Local Communication mode (up to 4 players).
+1. On every PC: PC Settings > Video > Player > **LAN play (home network)** on, restart. All PCs need the same version
+   and the same Mods settings. Windows asks to allow the game through its firewall: allow it for Private networks.
+2. Host: main menu > **Network Settings** > **Local Communication**, then start your game.
+3. Join: in your game open the pause menu (Minus on a controller), press **R** (View Players Nearby), pick the host,
+   **Join Party**, then **Enter Game**.
+4. If the host doesn't show up: PC Settings > Video > Player > **LAN addresses**: the host PC's address on your home
+   network (for example 192.168.1.20).
+
+Seasonal heroes play only with seasonal heroes, and non-seasonal with non-seasonal (the game's own rule). Tested with
+two copies on one PC; between two PCs it is not tested yet - please report how it goes.
 
 ## Known issues
 - Mods: extra season buffs and events show as empty green frames in the buff bar. The buffs work; the game only has
   icon art for each season's own theme buff.
-- **120 fps is experimental.** The game steps its world 60 times a second; at 120 fps moving characters can now and
-  then show ghosting (a double image). The port detects it and corrects itself within about a second, but if it
-  bothers you, use 60 fps (the default).
-- A short stutter the first time a new effect appears (its shaders are prepared then and kept for next time), and
-  short pauses while a new area loads.
+- A short stutter the first time a new effect appears that isn't in the game's shader list yet (its shaders are
+  prepared then and kept for next time), and short pauses while a new area loads.
+- LAN play has been tested with two copies on one PC; between two PCs it is not tested yet. Seasonal heroes can only
+  play with seasonal heroes (a seasonal hero that tries to join a non-seasonal game keeps loading: restart the game).
 - **Linux / Proton with an Intel GPU: white flickering patches over the ground** with Mesa 26.x (seen on CachyOS,
   Mesa 26.3.1). It's a bug in newer Mesa Intel Vulkan drivers (ANV); with Mesa 25.0.x the game draws fine. Workaround
   found by a player (#37), for Arch-based distros: download an older `vulkan-intel` (25.0.5 works) from
@@ -306,7 +349,6 @@ All off by default; changes apply after a restart. Back up your saves before try
 
 ## Planned
 - Android (ARM64) build
-- Local network play between PCs
 
 ## How it works (short)
 - The game's code is lifted function by function to C. Its menus, text and a few behaviours are adjusted with small

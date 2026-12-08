@@ -123,3 +123,54 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
     if (log_path && *log_path) snprintf(out, n, "%s\n\n%s\n\nLog file:\n%s", head, what, log_path);
     else snprintf(out, n, "%s\n\n%s", head, what);
 }
+
+// ---- the crash box's "report it on GitHub" choice (idea from NSD3Recomp, own code): the address of a new GitHub issue
+// with the version, the system, the GPU and the crash lines from the log filled in. Nothing is sent: the browser opens
+// the form and the player decides whether to press Submit. User names inside folder paths are taken out.
+static void strip_user(char *s, size_t cap) {  // "...\Users\<name>\..." -> "...\Users\<user>\..."
+    static const char *const marks[] = {"\\Users\\", "/Users/", "/home/", "\\users\\"};
+    for (int m = 0; m < 4; m++) {
+        size_t ml = strlen(marks[m]), from = 0;
+        char *p;
+        while ((p = strstr(s + from, marks[m])) != NULL) {
+            char *name = p + ml, *end = name;
+            while (*end && *end != '\\' && *end != '/' && *end != ' ' && *end != '\n' && *end != '\r') end++;
+            char rest[700];
+            snprintf(rest, sizeof rest, "%s", end);
+            size_t at = (size_t)(name - s);
+            if (at + 7 >= cap) { *name = 0; return; }
+            snprintf(name, cap - at, "<user>%s", rest);
+            from = at + 6;
+        }
+    }
+}
+bool rt_crash_report_url(char *out, size_t n, const char *log_path) {
+    if (!log_path || !*log_path || n < 64) return false;
+    FILE *f = fopen(log_path, "rb");
+    if (!f) return false;
+    char body[2048] = "", line[600];
+    size_t bl = 0;
+    int ninfo = 0, nfatal = 0;
+    while (fgets(line, sizeof line, f) && bl < sizeof body - 700) {
+        bool want = (!strncmp(line, "[info]", 6) && ninfo++ < 2) || !strncmp(line, "[vk] using", 10) ||
+                    ((!strncmp(line, "FATAL", 5) || strstr(line, "reports error") || strstr(line, "called from") ||
+                      !strncmp(line, "signal", 6)) && nfatal++ < 4);
+        if (!want) continue;
+        strip_user(line, sizeof line);
+        bl += (size_t)snprintf(body + bl, sizeof body - bl, "%s", line);
+    }
+    fclose(f);
+    char text[2600];
+    snprintf(text, sizeof text,
+             "What were you doing when it stopped?\n\n\n(Please attach the log file named in the game's message.)\n\n"
+             "```\n%s```\n", body);
+    static const char base[] = "https://github.com/retrogameworld/Diablo3Recomp/issues/new?title=Crash%3A%20&body=";
+    size_t o = snprintf(out, n, "%s", base);
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)text; *p && o + 4 < n; p++) {
+        if (isalnum(*p) || *p == '-' || *p == '_' || *p == '.' || *p == '~') out[o++] = (char)*p;
+        else out[o++] = '%', out[o++] = hex[*p >> 4], out[o++] = hex[*p & 15];
+    }
+    out[o] = 0;
+    return true;
+}

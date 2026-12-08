@@ -18,7 +18,10 @@ int d3_options_tab_shown(int which) { (void)which; return getenv("D3_MENU_ALL") 
 // Pause menu entries (main+0x21f480, d3_gen_patch.py 2d) by the game's id: 2 Network Settings, 4 Challenges,
 // 5 Leaderboards, 6 Season Journey, 9 Connect to Diablo Servers. Challenges work offline and are on the main menu's More
 // page too (GitHub #3); in play they were only there, so checking progress meant leaving the game (GitHub #16).
-int d3_pause_entry_shown(int id) { return id == 4 || getenv("D3_MENU_ALL") != NULL; }
+// With Video > Player > LAN play on, Network Settings (2) is shown too: its "Local Communication" entry is how the game
+// enters LAN play (services/lan.c), and players join from the pause menu's View Players Nearby (R).
+extern bool lan_enabled(void);  // runtime/services/lan.h
+int d3_pause_entry_shown(int id) { return id == 4 || (id == 2 && lan_enabled()) || getenv("D3_MENU_ALL") != NULL; }
 
 // "Exit Game" at the end of the main menu (the tester 2026-11-16). The menu lists its entries in id order and the spare ids
 // are all before More (13), so three shift by one: id 11 shows "PC Settings" (12's label), 12 shows "More" (13's) and
@@ -44,6 +47,7 @@ int d3_menu_hidden(uint32_t menu, uint32_t id) {
     // they were on More too, the first test showed "PC Settings" and "More" at its top)
     if (exit_entry() && (id == 11 || id == 12)) return menu == 0 ? 2 : 1;
     if (id == 12 && !getenv("D3_NO_PC_SETTINGS_ENTRY")) return menu == 0 ? 2 : 1;
+    if (id == 3 && lan_enabled()) return 0;  // (Network Settings: LAN play's way in, see d3_pause_entry_shown)
     switch (id) {
     // (17, challenges, shown again: they work offline - GitHub #3, "no way to see the challenges achieved")
     case 1: case 3: case 5: case 6: case 10: case 11: case 12: case 18: case 21: case 22: case 23: case 26:

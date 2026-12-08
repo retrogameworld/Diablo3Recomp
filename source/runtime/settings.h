@@ -2,6 +2,7 @@
 #pragma once
 #include "cosmetic_colour.h"
 #include <stdbool.h>
+#include <stdint.h>
 
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12,
@@ -28,6 +29,7 @@ extern const char *const g_language_codes[N_LANGUAGES];  // what the game is tol
 extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto", "Japanese", ..., "Spanish")
 
 typedef struct {
+    int d3_wide;         // Diablo III: Video > Aspect ratio (0 16:9 as on the Switch, 1 fill a wider window; hle/widescreen.c)
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
     bool fullscreen;     // (display_mode != DISPLAY_WINDOWED, kept for the code that only asks "full screen?")
     int display_mode;    // DISPLAY_*: windowed, borderless (full screen at the desktop's mode), exclusive full screen
@@ -40,7 +42,19 @@ typedef struct {
     int game_fxaa;       // Diablo III: the game's own FXAA pass (1 on, 0 off: crisper; exec.c)
     int frame_rate;      // Diablo III: frames a second the present paces to (60 / 120 / 240; nvn/objects.c)
     int hd_textures;     // Diablo III: upscaled replacements from the hdtex folder (runtime/nvn/vulkan/textures.c)
+    int d3_texdetail;    // Diablo III: Video > Texture detail (0 the game's, 1 LOD bias -0.5, 2 -1; nvn/vulkan/textures.c vk_sampler)
+    int ps4_textures;    // Diablo III: the player's converted PS4 textures (0 off; services/fs.c fs_ps4tex_count, Video > PS4 textures)
+    bool d3_shadows;     // Diablo III: 2048 shadow map instead of 1024 (hle/d3_mods.c, Video > Sharper shadows)
+    bool d3_coopfx;      // Diablo III: low-FX mode never on with 2-4 local players (hle/d3_mods.c, Video > Full effects in co-op)
+    int d3_text_size;    // Diablo III: Video > Text size (0 Normal = the game's, 1 Larger ~+15%, 2 Largest ~+30%; hle/d3_mods.c text_pick)
     int d3_zoom;         // Diablo III: camera zoom-out in percent, 100..140 (100 = the Switch's; hle/d3_mods.c zoom_pump, GitHub #49)
+    int aniso;           // Diablo III: anisotropic filtering forced on the world's textures (0 = the game's, 2..16)
+    int d3_look;          // Diablo III: picture look, 0 off, 1 vivid, 2 gritty, 3 black and white, 4 sepia, 5 warm, 6 cold, 7 bleached (nvn/vulkan/looks.c)
+    int d3_look_strength; // Diablo III: how strongly the picture look applies, 0..100 (%)
+    int d3_vignette;      // Diablo III: darker picture corners, 0..100 (0 off; looks.c)
+    int d3_grain;         // Diablo III: film grain, 0..100 (0 off; looks.c)
+    int d3_fog;           // Diablo III: distance haze, 0..100 (0 off; looks.c - uses the scene depth)
+    int d3_depth_lines;   // Diablo III: outlines from the scene depth, 0..100 (0 off; looks.c)
     int gtao;            // Diablo III: ambient occlusion added over the world (0 off, 1 low, 2 high; nvn/vulkan/exec.c gtao_*)
     float volume;        // master volume, 1 = 100%
     float music_volume;  // (Diablo III) the game's Music channel group, 1 = its own level (hle/d3_volume.c)
@@ -53,6 +67,8 @@ typedef struct {
     int d3_season;       // (Diablo III mods, hle/d3_mods.c) offline season: 0 off, 14..40
     unsigned d3_buffs;   // season buffs / events: bit mask (bit 31: the season's own theme)
     unsigned d3_cheats;  // cheats: bit mask (D3C_*)
+    unsigned d3_extras;  // more Mods tab switches: bit mask (D3X_*, hle/d3_mods.h)
+    int d3_item_level;   // Mods > Item Drop Level: 1..70, 0 = the game's (hle/d3_mods.c d3_mods_item_level)
     int d3_loot;         // legendary drops: D3L_* (0 = the game's own)
     int d3_move, d3_atk; // movement / attack speed in percent (100 = the game's own)
     int d3_xp, d3_gold;  // experience / gold multipliers (1 = the game's own; GitHub #22)
@@ -64,8 +80,11 @@ typedef struct {
     bool key_stick_smooth;  // keyboard sticks turn smoothly instead of jumping (runtime/hle/input.c key_stick_*)
     int voice_language;     // Diablo III voice language: 0 Auto (an installed voice pack), else the game's locale index (hle/d3_voice.c)
     bool key_wheel_steps;   // stick keys step slot by slot through the inventory's equipment wheels (input.c d3_wheel_*)
+    int d3_mouse;           // (Diablo III) Controls > Mouse: 0 off, 1 menus only, 2 menus and play (hle/d3_mouse.c)
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
+    int stick_deadzone;  // Controls > Stick dead zone, percent (0 = the raw stick; hle/input.c stick_shape)
+    int stick_sens;      // Controls > Stick sensitivity, percent (100 = the raw stick)
     bool controller_light; // the controller's light bar shows Link's health (runtime/led.h, hle/input.c)
     bool bg_input;       // controllers keep working while the window isn't in front (SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS)
     bool move_360;       // analog movement in any direction (the game snaps the stick to 8): runtime/hle/qol.c
@@ -110,6 +129,10 @@ typedef struct {
     char livesplit_host[64];  // host:port of the LiveSplit Server ("localhost:16834")
     char rando_seed[128];  // active randomizer seed (rando/<name>/), empty = vanilla
     char player_name[33];  // the player's name in the game (its user profile nickname, services/acc.c); empty = the PC's user name
+    int d3_coop_saves;      // couch co-op players 2-4: 0 own saves, 1 player 1's (old), 2 guests (services/acc.c)
+    bool lan_play;          // LAN play on the home network (services/lan.c; Diablo III, off by default)
+    char lan_peers[256];    // extra private IPv4 addresses for LAN play, comma separated (empty = broadcast only)
+    char lan_room[32];      // optional LAN room code (only copies with the same code see each other)
     char rando_options[48];  // the Randomizer tab's New seed options: a seed ID without its random part (empty = defaults)
 } Settings;
 
@@ -122,6 +145,11 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_save(void);
+// safe start (settings.c): a start that never got going is counted; after two the display settings go back to defaults
+extern bool g_safe_start;
+void settings_start_ok(const char *why);
+void settings_start_arm(uint64_t frame);
+void settings_start_frame(uint64_t frame);
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match

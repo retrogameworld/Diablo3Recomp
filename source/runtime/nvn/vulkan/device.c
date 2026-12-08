@@ -308,6 +308,16 @@ void vk_log_memory(const char *why) {
 #define PCACHE_FILE "cache/vk_pipelines.bin"
 #define PCACHE_TAG "cache/vk_pipelines.bin.tag"
 static size_t pcache_saved;  // bytes of the last save (or load)
+// (measurements) LARECOMP_VK_NO_PIPELINE_CACHE=1, or the cold player (LARECOMP_SHADER_COLD): the pipeline cache file is
+// neither loaded nor saved - the run starts with an empty cache and the player's file stays as it was
+static bool pcache_off(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("LARECOMP_VK_NO_PIPELINE_CACHE");
+        v = (e && *e && atoi(e)) || shader_cold();
+    }
+    return v;
+}
 void vk_pipeline_cache_save(void);
 
 static void pipeline_cache_tag(char *out, size_t n) {
@@ -509,6 +519,9 @@ static void create_device(void) {
     b->dualSrcBlend = h->dualSrcBlend;
     b->fillModeNonSolid = h->fillModeNonSolid;
     b->samplerAnisotropy = h->samplerAnisotropy;
+    g_vk.aniso = h->samplerAnisotropy;
+    b->occlusionQueryPrecise = h->occlusionQueryPrecise;
+    g_vk.occ_precise = h->occlusionQueryPrecise;
     b->textureCompressionBC = h->textureCompressionBC;
     b->shaderInt64 = h->shaderInt64;
     b->depthBiasClamp = h->depthBiasClamp;
@@ -597,8 +610,9 @@ static void create_device(void) {
     pipeline_cache_tag(tag, sizeof tag);
     size_t sz = 0;
     void *data = NULL;
-    FILE *fp = shader_cache_tag_ok(PCACHE_TAG, tag) ? fopen(PCACHE_FILE, "rb") : NULL;
-    if (!fp && !access(PCACHE_FILE, F_OK)) LOG("[vk] pipeline cache from another build / GPU / driver: starting a new one\n");
+    FILE *fp = !pcache_off() && shader_cache_tag_ok(PCACHE_TAG, tag) ? fopen(PCACHE_FILE, "rb") : NULL;
+    if (pcache_off()) LOG("[vk] pipeline cache: not loaded or saved this run (LARECOMP_VK_NO_PIPELINE_CACHE / cold player)\n");
+    else if (!fp && !access(PCACHE_FILE, F_OK)) LOG("[vk] pipeline cache from another build / GPU / driver: starting a new one\n");
     if (fp) {
         fseek(fp, 0, SEEK_END);
         sz = (size_t)ftell(fp);
@@ -623,6 +637,7 @@ static void create_device(void) {
 
 // Saved atomically (temp file + rename: a crash mid-write leaves the previous one), with its tag; one save at a time
 void vk_pipeline_cache_save(void) {
+    if (pcache_off()) return;
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&lock);
     size_t sz = 0;
@@ -1170,6 +1185,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         float crop[4];  // uv origin and size
         widescreen_present_crop(frame, shape, crop, &vx, &vy, &vw, &vh);
         widescreen_set_factor((float)shape);
+        extern void d3_mouse_present_rect(double, double, double, double, const float *);  // (hle/d3_mouse.c: the
+        d3_mouse_present_rect(vx, vy, vw, vh, crop);  // pointer -> the game's pixels)
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
         renderer_set_scale((float)sx, (float)sy);
@@ -1286,6 +1303,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
 // The game thread's side of a present: the frame counters and the per-frame hooks (input, pacing, test hooks).
 static void present_hooks(void) {
     total_frames++;
+    settings_start_frame(total_frames);  // (safe start: 600 frames since the boot = a good start)
     g_frame_counter++;
     pace_frame();  // (pace.c: the game's 30 fps mode when frames don't fit 60)
     extern void input_frame(uint64_t frame);

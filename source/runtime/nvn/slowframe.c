@@ -67,6 +67,8 @@ static bool level_check(uint64_t now, uint64_t *changed_at, char *name, size_t n
 }
 
 void slow_frame_present(uint64_t now, uint64_t gcpu) {
+    extern void shader_times_frame(void);  // (shader_prep.h: LARECOMP_SHADER_TIMES' per-frame lines; cheap when off)
+    shader_times_frame();
     static int64_t limit = -1;  // ns (0: off)
     if (limit < 0) {
         const char *e = getenv("LARECOMP_SLOW_FRAME_MS");

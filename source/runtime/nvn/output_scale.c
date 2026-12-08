@@ -432,7 +432,10 @@ void output_scale_log(unsigned long long frame, double dw, double dh, const OutS
 }
 
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o) {
-    double fit = fmin(dw / 1920.0, dh / 1080.0);
+    // (Diablo III Fill window: the game draws W x 900 - hle/widescreen.c - so its box in the window has that shape)
+    extern float d3_base_aspect(void);
+    double base_w = game_is_d3() ? 1080.0 * d3_base_aspect() : 1920.0;
+    double fit = fmin(dw / base_w, dh / 1080.0);
     static double forced = -1, wide_test = -1;
     if (forced < 0) forced = getenv("LARECOMP_SCALE") ? atof(getenv("LARECOMP_SCALE")) : 0;
     if (wide_test < 0) wide_test = getenv("LARECOMP_WIDE_TEST") ? atof(getenv("LARECOMP_WIDE_TEST")) : 0;
@@ -474,13 +477,13 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (forced <= 0 && game_is_d3()) h *= 1080.0 / 900.0;
     h = fmax(h, 0.1);  // (.25x of a small window)
     double ax = h * shape, ay = h;
-    double cap = fmin(MAX_TEX / (1920.0 * ax), MAX_TEX / (1080.0 * ay));
+    double cap = fmin(MAX_TEX / (base_w * ax), MAX_TEX / (1080.0 * ay));
     if (cap < 1.0) { ax *= cap; ay *= cap; }
     o->ax = ax; o->ay = ay;
     o->sx = ax * dyn; o->sy = ay * dyn; o->shape = shape;
     // where the image goes in the window: fills it when reshaped, else a fitted 16:9 box
     if (reshape) { o->vw = dw; o->vh = dh; }
-    else { o->vw = 1920.0 * fit; o->vh = 1080.0 * fit; }
+    else { o->vw = base_w * fit; o->vh = 1080.0 * fit; }
     if (wide_test > 0) {
         double f2 = fmin(dw / (1920.0 * wide_test), dh / 1080.0);
         o->vw = 1920.0 * wide_test * f2; o->vh = 1080.0 * f2;

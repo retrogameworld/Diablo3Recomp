@@ -1,6 +1,7 @@
 // Diablo III: network services answered as "this Switch is offline". The game only needs offline single player and
 // local co-op, so every online feature should see no internet connection and carry on without it.
 // Command numbers and the offline behaviour follow Ryujinx's HLE services (MIT, see third_party/ryujinx/LICENSE.txt).
+#include "lan.h"
 #include <string.h>
 
 #include "../hle.h"
@@ -71,6 +72,24 @@ SERVICE("nifm:u", nifm_u) { nifm_static(s, req, resp); }
 SERVICE("nifm:a", nifm_a) { nifm_static(s, req, resp); }
 SERVICE("nifm:s", nifm_s) { nifm_static(s, req, resp); }
 
+// ------------------------------------------------------------------ csrng: real random bytes
+// IRandomInterface GenerateRandomBytes (cmd 0, out buffer). The game's network code (DemonWare, LAN play) takes its
+// keys and ids from here; the logging stub left the buffer as it was, so every copy got the same bytes.
+SERVICE("csrng", csrng) {
+    if (req->cmd == 0) {
+        IpcBuf *b = out_buf(req, 0);
+        if (b && b->size) {
+            uint8_t *p = (uint8_t *)(uintptr_t)b->addr;
+            for (uint64_t i = 0; i < b->size; i += 4) {
+                uint32_t r = arc4random();
+                memcpy(p + i, &r, b->size - i < 4 ? (size_t)(b->size - i) : 4);
+            }
+        }
+    } else {
+        LOG("[csrng] cmd %u (ok)\n", req->cmd);
+    }
+}
+
 // ------------------------------------------------------------------ friends: no friends, nothing to report
 #define FRIENDS_QUEUE_EMPTY ((15u << 9) | 121u)  // friends result: no notification waiting
 
@@ -127,7 +146,8 @@ static void ldn_user(Service *s, IpcReq *req, IpcResp *resp) {
 
 static void ldn_root(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
-    if (req->cmd == 0) ipc_return_object(resp, service_new("ldn:IUserLocalCommunicationService", ldn_user, NULL));
+    if (req->cmd == 0)  // (LAN play on: services/lan.c; off: not available, as before)
+        ipc_return_object(resp, service_new("ldn:IUserLocalCommunicationService", lan_enabled() ? lan_ldn_user : ldn_user, NULL));
     else resp->result = LDN_NOT_AVAILABLE;
 }
 SERVICE("ldn:u", ldn_u) { ldn_root(s, req, resp); }

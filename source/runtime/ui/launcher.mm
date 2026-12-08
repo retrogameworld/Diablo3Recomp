@@ -1570,6 +1570,7 @@ extern "C" void launcher_run(const char *root) {
                     (unsigned long long)bg_frames, (unsigned long long)bg_gap);
         }
         last_frame = now;
+        if (now - loop_t0 >= 3000) settings_start_ok("the start screen is up");  // (safe start, settings.c)
         if (play_at_env && status.empty() && now - loop_t0 >= (uint64_t)(atof(play_at_env) * 1000)) play = true, play_at_env = NULL;
         if (skip_at_env && g_prep_wait && now - loop_t0 >= (uint64_t)(atof(skip_at_env) * 1000)) g_prep_skip = 1, skip_at_env = NULL;
         // PLAY while that still runs: its bar (with Skip) until it's done
@@ -2109,6 +2110,13 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "!  %s", busy ? "Setting up the game files..." : status.c_str());
                 ImGui::SetCursorPosX(x0);
                 ImGui::TextDisabled("%s", busy ? "Set up the game files to play." : status_hint(status));
+            }
+            if (g_safe_start) {  // (settings.c: the last starts didn't get going)
+                ImGui::SetCursorPosX(x0);
+                ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "Safe start: the game didn't start the last times, so the "
+                                   "display settings are back to their defaults.");
+                ImGui::SetCursorPosX(x0);
+                ImGui::TextDisabled("Your old settings are kept in larecomp.ini.before_safe_start.");
             }
             if (g_onedrive > 0 && !g_settings.onedrive_kept) {
                 float w = fminf(ds.x * 0.42f, 560 * s);

@@ -27,6 +27,7 @@
 #include "../shader_prep.h"
 #include "../../settings.h"
 #include "../../game_addresses.h"
+#include "looks.h"
 
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 // (the guest heap for shaders in chunks: with the heap import below)
@@ -207,6 +208,73 @@ uint64_t vk_pending_seq(void) { return submit_seq + 1; }
 // done). LARECOMP_VK_COUNTER=cpu: host clock only; =frozen: one value per presented frame (test); =legacy: the host
 // clock in ns instead of GPU ticks, as before (test: reproduces the locked 30).
 #define CQ_MAX 64
+// (LARECOMP_LOG_OCC=1: the game's ResetCounter / non-timestamp ReportCounter calls, with the draws between, first 600 lines)
+static uint32_t occ_draws;
+static bool occ_log(void) {
+    static int on = -1, n;
+    if (on < 0) on = getenv("LARECOMP_LOG_OCC") != NULL;
+    return on && n++ < 600;
+}
+// ---- the game's visibility counters (ResetCounter / ReportCounter type 1 = samples passed; idea from NSD3Recomp, own
+// code). Diablo III tests ~27 things a frame in town, each as: reset, one draw, report - how many of that draw's samples
+// passed the depth test. They used to read 0 (everything hidden). Now each such draw runs inside a Vulkan occlusion
+// query, and once its submission is done the samples are written to the report's first word; until then the report
+// keeps its last value. LARECOMP_VK_OCCLUSION=0: the old 0.
+#define OQ_MAX 256
+typedef struct {
+    VkQueryPool pool;
+    uint32_t n, nrep;  // queries begun, reports taken (this submission)
+    uint64_t seq;
+    uint64_t *out[OQ_MAX];
+    int16_t first[OQ_MAX], last[OQ_MAX];  // (each report's queries, -1: none)
+    float per[OQ_MAX];  // (each query's samples x this: back to the game's own size, its target drawn larger)
+} OccQ;
+static OccQ oq[SUBS];
+static bool occ_armed;  // (a reset was seen: the next draws are counted)
+static int occ_first = -1, occ_last = -1, occ_sub = -1;
+static uint64_t stat_occ_reports, stat_occ_visible;
+static bool occ_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VK_OCCLUSION"); on = !(e && !strcmp(e, "0")); }
+    return on;
+}
+uint32_t d3_dev_width(void);  // (hle/widescreen.c: the game's screen width, 1600 unless Fill window)
+uint64_t renderer_present_count(void);
+static void occ_resolve(int i) {  // (cq_lock held) submission slot i is done: its reports get their samples
+    OccQ *q = &oq[i];
+    if (!q->nrep) { q->n = 0; return; }
+    uint64_t t[OQ_MAX];
+    bool ok = !q->n || vkGetQueryPoolResults(g_vk.dev, q->pool, 0, q->n, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+    if (ok) {
+        for (uint32_t k = 0; k < q->nrep; k++) {
+            uint64_t sum = 0;
+            if (q->first[k] >= 0)
+                for (int j = q->first[k]; j <= q->last[k] && j < (int)q->n; j++) sum += (uint64_t)llround((double)t[j] * q->per[j]);
+            q->out[k][0] = sum;
+            stat_occ_visible += sum != 0;
+        }
+        stat_occ_reports += q->nrep;
+        static int nlog, all = -1;
+        if (all < 0) all = getenv("LARECOMP_LOG_OCC") != NULL;
+        if (all && q->nrep) {  // (LARECOMP_LOG_OCC=1: every result, raw samples / the game's)
+            char line[4096];
+            int at = 0;
+            for (uint32_t k = 0; k < q->nrep && at < (int)sizeof line - 40; k++) {
+                int f = q->first[k];
+                at += snprintf(line + at, sizeof line - at, " %llu/%llu", f >= 0 && f < (int)q->n ? (unsigned long long)t[f] : 0ull,
+                               (unsigned long long)q->out[k][0]);
+            }
+            static int nall;
+            if (nall++ < 400) LOG("[occ] frame %llu:%s\n", (unsigned long long)renderer_present_count(), line);
+        }
+        if (nlog < 3 && q->nrep) {
+            nlog++;
+            LOG("[occ] %u visibility tests resolved (%u queries), first: %llu samples (x %.3f for the game's size)\n",
+                q->nrep, q->n, (unsigned long long)q->out[0][0], q->n ? q->per[0] : 1.0);
+        }
+    }
+    q->n = q->nrep = 0;
+}
 typedef struct { VkQueryPool pool; uint32_t n; uint64_t seq; uint64_t *out[CQ_MAX]; } CounterQ;
 static CounterQ cq[SUBS];
 static pthread_mutex_t cq_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -266,6 +334,8 @@ static void cq_resolve_done(uint64_t done) {  // every slot whose submission is 
         if (best < 0) break;
         cq_resolve(best);
     }
+    for (int i = 0; i < SUBS; i++)
+        if (oq[i].nrep && oq[i].seq <= done) occ_resolve(i);
     pthread_mutex_unlock(&cq_lock);
 }
 
@@ -388,6 +458,19 @@ VkCommandBuffer vk_cmd(void) {
             q->seq = s->seq;
             pthread_mutex_unlock(&cq_lock);
             if (q->pool) rec_CmdResetQueryPool(s->main, q->pool, 0, CQ_MAX);
+        }
+        if (occ_on()) {  // this slot's visibility queries (reset outside any render pass)
+            OccQ *o = &oq[cur_sub];
+            if (!o->pool) {
+                VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION,
+                                            .queryCount = OQ_MAX};
+                if (vkCreateQueryPool(g_vk.dev, &qi, NULL, &o->pool) != VK_SUCCESS) o->pool = VK_NULL_HANDLE;
+            }
+            pthread_mutex_lock(&cq_lock);
+            o->n = o->nrep = 0;  // (resolved when the slot was freed)
+            o->seq = s->seq;
+            pthread_mutex_unlock(&cq_lock);
+            if (o->pool) rec_CmdResetQueryPool(s->main, o->pool, 0, OQ_MAX);
         }
         gp_mark(s->main, "(submission start; includes GPU idle before it)");
         if (prof_qp) {
@@ -1791,6 +1874,9 @@ typedef struct {
     bool vs_uses_vid;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     uint64_t prep_vh, prep_fh;  // (prepared programs: their code hashes, for LARECOMP_PREP_CHECK)
+    uint64_t th[2];             // (LARECOMP_SHADER_TIMES) its shaders' hashes, for the [stutter] lines
+    float tr_ms;                // (LARECOMP_SHADER_TIMES) its translation's time
+    uint8_t origin;             // shader_prep_origin when it was made: 0 a draw, 1 start-up preparation, 2 early build
     ShaderFp fp[2];             // (stale-program detector, shader_prep.h; compute: [0]; touched by the replay only)
     int8_t d3_kind;             // (Diablo III, d3_hero_hold) 0 not known yet, 1 other, 2 the world's ground, 3 the hero
     uint32_t d3_seen;           // (d3_hero_hold) the frame it was last drawn in
@@ -1905,10 +1991,13 @@ static void compile_program(void *arg) {
     uint64_t t0 = SDL_GetTicksNS();
     int bs = build_begin("modules vs/fs", p->code[0] ? p->code[0] : p->prep_vh, p->code[1] ? p->code[1] : p->prep_fh);
     size_t nv = 0, nf = 0;
+    unsigned hits0 = vk_spirv_cache_hits;
     uint32_t *sv = vk_glsl_to_spirv(p->vi->msl, STAGE_VERTEX, "vs", &nv);
     char fname_[40];  // (LARECOMP_DUMP_GLSL names the fragment shader by its code address, as the draw log shows it)
     snprintf(fname_, sizeof fname_, "fs_%llx", (unsigned long long)p->code[1]);
     uint32_t *sf = sv ? vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, fname_, &nf) : NULL;
+    uint64_t t_spv = SDL_GetTicksNS();
+    unsigned hits = vk_spirv_cache_hits - hits0;
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
     p->nbinds += vk_reflect(sf, nf, p->binds + p->nbinds, MAX_BIND - p->nbinds);
@@ -1924,6 +2013,12 @@ static void compile_program(void *arg) {
     atomic_store(&p->state, p->vs && p->fs ? 1 : 2);
     build_end(bs);
     slow_build(t0, "modules vs/fs", p->code[0], p->code[1]);
+    if (shader_times_on()) {
+        uint64_t t1 = SDL_GetTicksNS();
+        shader_times_log("program vs %016llx fs %016llx (%s): translate %.1f ms, SPIR-V %.1f ms (%u of 2 from the cache), "
+                         "modules + layout %.1f ms\n", (unsigned long long)p->th[0], (unsigned long long)p->th[1],
+                         shader_origin_name(p->origin), p->tr_ms, (t_spv - t0) / 1e6, hits, (t1 - t_spv) / 1e6);
+    }
 }
 
 // Translates both stages (false: failed, logged). Holds the translator for the whole program.
@@ -2036,7 +2131,10 @@ static bool translate_program_now(Prog *p) {
 
 static void translate_program(void *arg) {
     Prog *p = arg;
-    if (!translate_program_now(p)) return;
+    uint64_t t0 = SDL_GetTicksNS();
+    bool ok = translate_program_now(p);
+    p->tr_ms = (float)((SDL_GetTicksNS() - t0) / 1e6);
+    if (!ok) return;
     save_glsl(p->vi->msl, p->code[0], "vs");
     save_glsl(p->fi->msl, p->code[1], "fs");
     run_job(compile_program, p);
@@ -2111,6 +2209,21 @@ static bool key_memo_on(void) {
     return key_memo;
 }
 
+// (LARECOMP_SHADER_TIMES) a program a draw needs for the first time (by its code addresses): where it comes from and
+// how long before this its shaders were created (shader_prep.h)
+static void times_first_draw(uint64_t vh, uint64_t fh, Prog *pp) {
+    uint64_t now = plat_now_ns(), cv = 0, cf = 0, fv = 0, ff = 0;
+    bool kv = shader_times_created(vh, &cv, &fv), kf = shader_times_created(fh, &cf, &ff);
+    char lead[160] = "creation not seen";
+    if (kv || kf)
+        snprintf(lead, sizeof lead, "created %.0f / %.0f ms before (frames %llu / %llu)", kv ? (now - cv) / 1e6 : -1.0,
+                 kf ? (now - cf) / 1e6 : -1.0, (unsigned long long)fv, (unsigned long long)ff);
+    const char *how = !pp ? "not prepared: built now" : atomic_load(&pp->state) == 0 ? "prepared, still building" : "prepared";
+    shader_times_log("first draw frame %llu: vs %016llx fs %016llx %s%s%s; %s\n", (unsigned long long)renderer_present_count(),
+                     (unsigned long long)vh, (unsigned long long)fh, how, pp ? " by " : "", pp ? shader_origin_name(pp->origin) : "",
+                     lead);
+}
+
 static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey);
 static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     static struct { uint64_t code[2]; ShaderKey vkey; uint8_t rt[8]; uint32_t gen; Prog *prog; } m;
@@ -2143,10 +2256,12 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
         prog_fp_check(prog_tab[slot].prog, np);
         return prog_tab[slot].prog;
     }
+    uint64_t th[2] = {0, 0};
     {   // prepared before the game (the same code and keys)
         uint64_t vh = shader_stage_hash(&np->stages[0]), fh = shader_stage_hash(&np->stages[1]);
         uint64_t ck = prog_content_key(vh, fh, vkey, fkey);
         Prog *pp = vh && fh && prep_progs_n ? PREP_GET(prep_progs, ck) : NULL;
+        if (shader_times_on()) times_first_draw(vh, fh, pp);
         if (pp) {
             prog_tab[slot].key = h;
             prog_tab[slot].prog = pp;
@@ -2154,8 +2269,10 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
             return pp;
         }
         shader_first_visit("program", vh, fh, ck);
+        th[0] = vh, th[1] = fh;
     }
     Prog *p = calloc(1, sizeof *p);
+    p->th[0] = th[0], p->th[1] = th[1];
     prog_fp_check(p, np);  // (takes the fingerprint)
     prog_tab[slot].key = h;
     prog_tab[slot].prog = p;
@@ -2354,7 +2471,7 @@ typedef struct {
     uint32_t write_mask[8];
 } PipeKey;
 
-typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; } Pipe;  // state: 0 building, 1 ready, 2 failed
+typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; uint8_t origin; } Pipe;  // state: 0 building, 1 ready, 2 failed; origin: shader_prep_origin
 // (record.c, at the bind) the pipeline of a Pipe: NULL while it builds (wait: sleeps until it is done) or failed
 static VkPipeline pipe_resolve(void *obj, bool wait) {
     Pipe *pp = obj;
@@ -2549,11 +2666,23 @@ static void pipe_ci_fill(PipeCI *c, const PipeKey *k) {
                                            .pDynamicState = &c->dy, .layout = k->prog->layout};
 }
 
+// (LARECOMP_SHADER_COLD=2, measurements) a specialization constant no shader declares, with a value new each run: every
+// pipeline is new to the GPU driver's own shader cache too (as the GPL probe's builds)
+static const VkSpecializationInfo *cold_spec(void) {
+    static uint32_t nonce;
+    static VkSpecializationMapEntry me = {0x7fff, 0, 4};
+    static VkSpecializationInfo spec = {1, &me, 4, &nonce};
+    if (shader_cold() < 2) return NULL;
+    if (!nonce) nonce = (uint32_t)SDL_GetTicksNS() | 1u;
+    return &spec;
+}
+
 static void build_pipeline(void *arg) {
     Pipe *pp = arg;
     PipeKey *k = &pp->k;
     PipeCI c;
     pipe_ci_fill(&c, k);
+    c.stages[0].pSpecializationInfo = c.stages[1].pSpecializationInfo = cold_spec();
     uint64_t t0 = SDL_GetTicksNS();
     int bs = build_begin("pipeline vs/fs", k->prog->code[0] ? k->prog->code[0] : k->prog->prep_vh,
                          k->prog->code[1] ? k->prog->code[1] : k->prog->prep_fh);
@@ -2561,6 +2690,12 @@ static void build_pipeline(void *arg) {
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &c.pi, NULL, &pp->pipe);
     SLOW_FEEDBACK_HIT();
     build_end(bs);
+    if (shader_times_on())
+        shader_times_log("pipeline vs %016llx fs %016llx (%s): %.1f ms, driver cache %s%s\n", (unsigned long long)k->prog->th[0],
+                         (unsigned long long)k->prog->th[1], shader_origin_name(pp->origin), (SDL_GetTicksNS() - t0) / 1e6,
+                         !(fb_.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) ? "unknown"
+                         : fb_.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT ? "hit" : "miss",
+                         r == VK_SUCCESS ? "" : " (failed)");
     if (r != VK_SUCCESS) {
         static int n;
         if (n++ < 10) LOG("[vk] pipeline creation failed: %d\n", r);
@@ -2600,11 +2735,13 @@ static uint64_t g_cur_fs_hash;
 static void wait_program(Prog *pr) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("LARECOMP_VK_WAIT_PROGRAMS"); on = e ? atoi(e) != 0 : game_is_d3(); }
-    if (!on || !pr) return;
+    if (!on || !pr || atomic_load(&pr->state) != 0) return;
+    uint64_t t0 = SDL_GetTicksNS();
     for (int i = 0; i < 30000 && atomic_load(&pr->state) == 0; i++) {  // (3 s at most)
         struct timespec ts = {0, 100000};
         nanosleep(&ts, NULL);
     }
+    shader_times_wait(0, SDL_GetTicksNS() - t0);  // (LARECOMP_SHADER_TIMES: the frame's [stutter] line)
 }
 
 static NvnTexture *snap_tex[8];
@@ -5299,8 +5436,11 @@ static void build_compute(void *arg) {
         return;
     }
     cp->p.layout = make_layout(&cp->p, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0);
-    VkSpecializationMapEntry me[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}};
-    VkSpecializationInfo spec = {3, me, 12, cp->local};
+    VkSpecializationMapEntry me[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {0x7fff, 12, 4}};
+    uint32_t sd[4] = {cp->local[0], cp->local[1], cp->local[2], 0};
+    const VkSpecializationInfo *cs_ = cold_spec();  // (LARECOMP_SHADER_COLD=2: new to the driver's cache)
+    if (cs_) sd[3] = *(const uint32_t *)cs_->pData;
+    VkSpecializationInfo spec = {cs_ ? 4 : 3, me, cs_ ? 16 : 12, sd};
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main",
@@ -5314,6 +5454,11 @@ static void build_compute(void *arg) {
     build_end(bs);
     if (r != VK_SUCCESS) LOG("[compute] cs %llx: pipeline failed: %d\n", (unsigned long long)cp->code, r);
     slow_build(t0, "pipeline cs", cp->code, 0);
+    if (shader_times_on())
+        shader_times_log("compute cs %016llx (%s): translate %.1f ms, SPIR-V + module + pipeline %.1f ms, driver cache %s\n",
+                         (unsigned long long)cp->p.th[0], shader_origin_name(cp->p.origin), cp->p.tr_ms, (SDL_GetTicksNS() - t0) / 1e6,
+                         !(fb_.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) ? "unknown"
+                         : fb_.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT ? "hit" : "miss");
 }
 
 static struct CsEnt { uint64_t addr; CsProg *cp; } g_cs_tab[256];  // compute programs by code address
@@ -5330,9 +5475,11 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     maxwell_gmem_chunk_shift = gmem_chunk_shift();
     ShaderKey k = {0};
     k.glsl = 1;
+    uint64_t t0 = SDL_GetTicksNS();
     pthread_mutex_lock(&translate_lock);
     cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
     pthread_mutex_unlock(&translate_lock);
+    cp->p.tr_ms = (float)((SDL_GetTicksNS() - t0) / 1e6);
     cp->p.vi = cp->si;
     if (!cp->si->msl) {
         LOG("[compute] translate failed: %s (code %llx)\n", cp->si->error, (unsigned long long)addr);
@@ -5370,7 +5517,11 @@ static CsProg *compute_program(NvnProgram *np) {
         return cp;
     }
     shader_first_visit("compute", ch, 0, cs_content_key(ch, local));
+    if (shader_times_on())
+        shader_times_log("first dispatch frame %llu: cs %016llx not prepared: built now\n",
+                         (unsigned long long)renderer_present_count(), (unsigned long long)ch);
     cp = calloc(1, sizeof *cp);
+    cp->p.th[0] = ch;
     shader_fp_check(&cp->p.fp[0], ss, "cs");  // (takes the fingerprint)
     cp->code = ss->code_addr;  // (for the build logs)
     if (n < 256) { tab[n].addr = ss->code_addr; tab[n].cp = cp; g_cs_n = n + 1; }
@@ -5465,6 +5616,8 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         if (PREP_GET(prep_cs, ck)) return true;
         CsProg *cp = calloc(1, sizeof *cp);
         cp->code = r->vs;  // (prepared: its content hash, for the build logs)
+        cp->p.th[0] = r->vs;
+        cp->p.origin = (uint8_t)shader_prep_origin;
         memcpy(cp->local, r->local, sizeof cp->local);
         if (!translate_compute(cp, vsb->code, vsb->const_offset ? vsb->const_offset : 0x10000, 0)) return false;
         PREP_PUT(prep_cs, ck, cp);
@@ -5490,7 +5643,11 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         p->vkey = vkey;
         p->fkey = fkey;
         p->prep_vh = r->vs, p->prep_fh = r->fs;
+        p->th[0] = r->vs, p->th[1] = r->fs;
+        p->origin = (uint8_t)shader_prep_origin;
+        uint64_t t0 = SDL_GetTicksNS();
         bool ok = translate_program_now(p);
+        p->tr_ms = (float)((SDL_GetTicksNS() - t0) / 1e6);
         p->code[0] = p->code[1] = 0;  // (the game files' copies are gone after this call)
         PREP_PUT(prep_progs, ck, p);  // (failed ones too: the game then skips them as it would its own)
         if (!ok) return false;
@@ -5500,6 +5657,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     PrepPipe *a = calloc(1, sizeof *a);
     a->pp = calloc(1, sizeof *a->pp);
     a->pp->k.prog = p;
+    a->pp->origin = (uint8_t)shader_prep_origin;
     a->r = *r;
     prep_job(prep_pipeline, a);
     return true;
@@ -5980,7 +6138,7 @@ static void draw_(CmdRec *r, bool indexed) {
         // (120 fps: where the hero is on the screen and in the world, once a frame - hle/d3_monitor.c measures his zigzag
         // against the camera from it and steers the game's frame clock)
         if (pr->d3_kind == 3 && indexed && ((pr->vi->cbuf_mask >> 4) & 1) && st.ubuf[0][0].addr && st.ubuf[0][0].size >= 288 &&
-            st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->width == 1600) {
+            st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->width == d3_dev_width()) {
             extern uint64_t renderer_exec_frame(void);
             extern void d3_mon_pos(uint64_t frame, float x, float y, float wx, float wy);
             static uint64_t mon_frame = ~0ull;
@@ -5998,7 +6156,7 @@ static void draw_(CmdRec *r, bool indexed) {
             static int xf = -1;
             if (xf < 0) xf = getenv("D3_GHOST_XF") ? atoi(getenv("D3_GHOST_XF")) : 0;  // (2: one line a frame)
             if (xf && indexed && ((pr->vi->cbuf_mask >> 4) & 1) && st.ubuf[0][0].addr && st.ubuf[0][0].size >= 288 &&
-                st.ubuf[0][1].addr && st.ubuf[0][1].size >= 48 && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->width == 1600) {
+                st.ubuf[0][1].addr && st.ubuf[0][1].size >= 48 && st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->width == d3_dev_width()) {
                 extern uint64_t renderer_exec_frame(void);
                 static uint64_t xf_frame = ~0ull, xf_count, xf_logged = ~0ull;
                 uint64_t f = renderer_exec_frame();
@@ -6104,6 +6262,7 @@ static void draw_(CmdRec *r, bool indexed) {
         atomic_fetch_or(&d3_frame_flags, pr->d3_kind == 2 ? 1 : pr->d3_kind == 3 ? 2 : 0);
         if (pr->d3_seen != d3_seq) pr->d3_seen = d3_seq, atomic_fetch_add(&d3_frame_progs, 1);
     }
+    NvnTexture *looks_src = NULL;  // (picture looks, looks.c: the composite's source, graded before the composite draw)
     {   // mirror mode (runtime/hle/mirror.c; as renderer.m): the scene's composite into the window image is mirrored
         extern bool mirror_draw(bool composite);
         extern bool mirror_scene_size(uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
@@ -6113,6 +6272,7 @@ static void draw_(CmdRec *r, bool indexed) {
             st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height && pr->fi->ntex) {
             NvnTexture *t0 = shader_texture_object(1, &pr->fi->tex[0]);
             composite = t0 && mirror_scene_size(t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
+            if (composite) looks_src = t0;
             extern void scene_size_log(bool composite, uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
             if (t0) scene_size_log(composite, t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
         }
@@ -6161,7 +6321,8 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
-    if (g_settings.gtao) gtao_draw_hook(pr);
+    if (g_settings.gtao || looks_need_scene()) gtao_draw_hook(pr);  // (also the picture looks' scene capture)
+    if (looks_src && looks_apply(looks_src)) ss_forget();  // (picture looks: before the composite draw)
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
 
@@ -6597,6 +6758,19 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     if (!nruns) { run_at[0] = 0; run_n[0] = inst; nruns = 1; run_gold[0] = false; }
+    int oqi = -1;  // (a visibility test's draw: counted by an occlusion query)
+    OccQ *oqp = &oq[cur_sub];
+    if (occ_armed && oqp->pool && oqp->n < OQ_MAX) {
+        if (occ_sub != cur_sub) occ_sub = cur_sub, occ_first = -1;
+        oqi = (int)oqp->n++;
+        NvnTexture *ot = st.rt.depth ? st.rt.depth : st.rt.ncolor ? st.rt.color[0] : NULL;  // (its scale: Internal resolution)
+        const TexBackend *ob = ot ? ot->backend : NULL;
+        float oa = ob && ob->scalable && ob->sx > 0 && ob->sy > 0 ? ob->sx * ob->sy : 1;
+        oqp->per[oqi] = 1.0f / oa;
+        rec_CmdBeginQuery(cb, oqp->pool, (uint32_t)oqi, g_vk.occ_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+        if (occ_first < 0) occ_first = oqi;
+        occ_last = oqi;
+    }
     for (int ri = 0; ri < nruns; ri++) {
         if (nruns > 1 || run_gold[0]) {  // this run's tint: a fragment set of its own
             float rtint[RECOLOUR_TINT_FLOATS] = {0};
@@ -6610,6 +6784,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
     }
+    if (oqi >= 0) rec_CmdEndQuery(cb, oqp->pool, (uint32_t)oqi);
     stat_draws++;
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {
@@ -7513,6 +7688,8 @@ static void gtao_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
 }
 
 static void gtao_apply(void) {
+    looks_scene(gt.color, gt.depth, gt.proj, gtao_vp[0], gtao_vp[1], gt.frame);  // (picture looks, looks.c)
+    if (!g_settings.gtao) return;  // (the hook ran for the picture looks only)
     TexBackend *cbk = gt.color && gt.color->backend ? gt.color->backend : NULL;
     TexBackend *dbk = gt.depth && gt.depth->backend ? gt.depth->backend : NULL;
     if (!cbk || !dbk || cbk->samples != 1 || dbk->samples != 1 || !(dbk->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return;
@@ -8039,8 +8216,12 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         case CMD_DISPATCH: dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
-        case CMD_DRAW_ARRAYS: draw(r, false); break;
-        case CMD_DRAW_ELEMENTS: draw(r, true); break;
+        case CMD_DRAW_ARRAYS: occ_draws++; draw(r, false); break;
+        case CMD_DRAW_ELEMENTS: occ_draws++; draw(r, true); break;
+        case CMD_RESET_COUNTER:
+            if (occ_log()) LOG("[occ] frame %llu: reset counter type %u (draws so far %u)\n", (unsigned long long)renderer_present_count(), (uint32_t)r->x[0], occ_draws);
+            if ((uint32_t)r->x[0] == 1 && occ_on()) occ_armed = true, occ_first = occ_last = -1, occ_sub = -1;
+            break;
         case CMD_UPDATE_UNIFORM_BUFFER:
             memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
             guest_copy_flush();  // (cbuf copies shared within the submission are stale now)
@@ -8072,12 +8253,28 @@ static void exec_list(uint64_t handle, int depth) {
             uint32_t type = (uint32_t)r->x[0];
             static uint32_t seen;
             if (type < 32 && !(seen & (1u << type))) { seen |= 1u << type; LOG("[nvn] ReportCounter type %u\n", type); }
+            if (type && occ_log()) LOG("[occ] frame %llu: report counter type %u -> %p (draws so far %u)\n", (unsigned long long)renderer_present_count(), type, (void *)out, occ_draws);
             int mode = vk_counter_mode();
             static uint64_t frame_seen = ~0ull, frame_ts;
             extern uint64_t vk_frame_counter(void);
             if (mode == 1 && vk_frame_counter() != frame_seen) { frame_seen = vk_frame_counter(); frame_ts = ns_to_gpu_ticks(plat_now_ns()); }
             if (!out) break;
-            out[0] = 0;
+            if (type == 1 && occ_on()) {  // (a visibility test: its samples come when the submission is done)
+                vk_cmd();  // (the slot must have begun: its queries are reset there)
+                OccQ *o = &oq[cur_sub];
+                pthread_mutex_lock(&cq_lock);
+                if (o->pool && o->nrep < OQ_MAX) {
+                    bool same = occ_sub == cur_sub;
+                    o->out[o->nrep] = out;
+                    o->first[o->nrep] = (int16_t)(same ? occ_first : -1);
+                    o->last[o->nrep] = (int16_t)(same ? occ_last : -1);
+                    o->nrep++;
+                }
+                pthread_mutex_unlock(&cq_lock);
+                occ_armed = false, occ_first = occ_last = -1;
+            } else {
+                out[0] = 0;
+            }
             out[1] = mode == 1 ? frame_ts : mode == 3 ? SDL_GetTicksNS() : ns_to_gpu_ticks(plat_now_ns());  // (3 legacy: ns, the old bug)
             static uint64_t *prev_out;  // (frame pacing: the pair's start)
             // (overlap) the game reads this pair before its GPU work is done: the end counter reports the latest

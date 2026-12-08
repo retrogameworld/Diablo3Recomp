@@ -28,6 +28,11 @@ void romfs_layout_free(RomfsLayout *l);
 // Bytes of file data under dir (the image is about this plus its tables).
 uint64_t romfs_dir_bytes(const char *dir);
 
+// Extra files for the next romfs_layout: every *.cpk in host_dir appears in the image under rel_dir (for example
+// "Update2/CPKs", which Diablo III opens as hotfix archives over its own: the PS4 textures, services/fs.c). NULL, NULL:
+// none. Files the folder already has under rel_dir keep theirs.
+void romfs_set_extra(const char *rel_dir, const char *host_dir);
+
 // Copies the folder tree src to dst (hard links where the file system allows: no second copy of 6 GB). progress as
 // above. false = failed.
 bool romfs_copy_tree(const char *src, const char *dst, void (*progress)(uint64_t done, uint64_t total));

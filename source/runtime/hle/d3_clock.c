@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../hle.h"
 
@@ -159,6 +160,49 @@ void d3_phase_shift(int units) {
 void d3_phase_flip(void) { atomic_fetch_xor(&phase_flip, 1); }
 static _Atomic int phase_slip;   // (d3_phase_slip: the frame time takes one extra half step, once)
 void d3_phase_slip(void) { atomic_store(&phase_slip, 1); }
+// ---- THE 120 FPS FIX, part 2 (2026-12-08; cause found with the decompiled game as a map, work\nsd3\smooth_design.md):
+// CActorMovement::Interpolate (main+0x2b6f20) draws each character between its last place and the one set at this
+// tick, with ratio 1 - clamp((place time - client time) x 60, 0, 1). It runs before the frame's clock step is added,
+// against a place time set in this same frame. At 60 fps every frame has a tick, so the ratio is the same every frame.
+// At 120 fps the frame after a tick was clamped to 1 unless the game time sat exactly on one edge: characters moved a
+// whole tick on one frame and nothing on the next, while the camera moved evenly - the double image. Here (gen patch
+// #25, main+0x2b6f50) the client time it reads is made "ticks/60 - (50 - rem)/3000" (rem: the game timer's units into
+// the current tick), so an actor placed this tick gets ratio rem/50 - never clamped, whatever the pause history.
+// Only at 120 fps; the game's own time in every other case. D3_ACTOR_TIME=0: off (the old behaviour, for tests).
+bool d3_actor_time_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("D3_ACTOR_TIME") && atoi(getenv("D3_ACTOR_TIME")) == 0);
+    return on;
+}
+uint32_t d3_actor_time(uint64_t cg, uint64_t mv, uint32_t orig) {
+    (void)mv;
+    if (!cg || !d3_actor_time_on()) return orig;
+    extern uint64_t plat_now_ns(void);
+    uint64_t period = atomic_load(&g_d3_pace_period);
+    if (period < 8200000ull || period > 8500000ull || plat_now_ns() - atomic_load(&g_d3_pace_seen) > 100000000ull)
+        return orig;  // (not 120 fps: the game's own, bit for bit)
+    uint64_t pf = *(const uint64_t *)(uintptr_t)(cg + 0x800);
+    if (pf && (*(const uint32_t *)(uintptr_t)pf & (3u << 9))) return orig;  // (paused)
+    const uint32_t *clk = (const uint32_t *)(uintptr_t)(cg + 0x34);         // (tClientClock)
+    if (clk[4] != 60) return orig;                                         // (ticks per second)
+    if (!*(const uint32_t *)(uintptr_t)(cg + 0x7ec)) return orig;            // (not the frame's last clock step)
+    int32_t rem = (int32_t)(clk[2] - clk[3]);                              // (used clock - used game: units into the tick)
+    if (rem < 0 || rem > 49) return orig;
+    uint32_t ticks = *(const uint32_t *)(uintptr_t)(cg + 0x54);
+    float t = (float)ticks * (1.0f / 60.0f) - (float)(50 - rem) / 3000.0f;
+    static int log = -1;
+    if (log < 0) log = getenv("D3_CLOCK_LOG") && atoi(getenv("D3_CLOCK_LOG")) == 2;
+    if (log) {
+        static uint32_t last_ticks;
+        if (ticks != last_ticks) { last_ticks = ticks; LOG("[d3a] ticks %u rem %d -> ratio %.2f\n", ticks, rem, rem / 50.0); }
+    }
+    static int said;
+    if (!said++) LOG("[d3clock] 120 fps: characters are drawn by the frame's own time (no every-other-frame step)\n");
+    uint32_t u;
+    memcpy(&u, &t, 4);
+    return u;
+}
+
 uint32_t d3_frame_time(uint32_t game_t, uint32_t now, uint64_t game) {
     static int on = -1;
     if (on < 0) {
@@ -196,7 +240,8 @@ uint32_t d3_frame_time(uint32_t game_t, uint32_t now, uint64_t game) {
         // 6.3 px at 21 - and a pause leaves them anywhere. So the frame time is nudged by a unit or two per frame until
         // every frame's game time is a whole number of half steps (D3_GAME_PHASE=<0..24>: that many units past, tests).
         uint64_t g10 = *(const uint64_t *)(uintptr_t)(game + 0x10);
-        if (g10 && !getenv("D3_NO_GAME_PHASE")) {
+        // (not with the actor-time fix: it needs no particular place, and a nudge or a poke would be a jump)
+        if (g10 && !getenv("D3_NO_GAME_PHASE") && !d3_actor_time_on()) {
             const uint32_t *b = (const uint32_t *)(uintptr_t)(g10 + 0x34);
             int32_t d = (int32_t)(t - b[0]);
             // (only while the game time runs: paused, the game sets its marks anew every frame and nothing holds)

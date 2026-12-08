@@ -279,8 +279,25 @@ extern "C" void controls_tab_draw(float scale) {
     if (!game_is_d3())  // (Link's Awakening's movement only: Diablo III's hero already walks any direction)
     opt_toggle("360-degree movement", &g_settings.move_360, false,
                "Link walks in the exact direction of the stick instead of snapping to 8 directions.");
+    if (game_is_d3()) {  // (runtime/hle/d3_mouse.c; work\nsd3\mouse_integration.md)
+        static const char *const mouse_modes[] = {"Off", "Menus only", "Menus and play"};
+        opt_section("Mouse");
+        opt_choice("Mouse", &g_settings.d3_mouse, mouse_modes, 3, 0,
+                   "Off: the mouse does nothing in the game. Menus only: in the game's menus left click = A, right "
+                   "click = B, the wheel moves up and down, the side buttons change tabs, and pointing at a slot of a "
+                   "round menu (inventory, skills) picks it. Menus and play: also in play, hold the left button to walk "
+                   "toward the pointer and hold the right button to attack toward it without walking. Player 1 only.",
+                   false);
+    }
 
     opt_section("Controller");
+    // (idea from NSD3Recomp, own code: hle/input.c stick_shape)
+    opt_int("Stick dead zone", &g_settings.stick_deadzone, 0, 40, 2, 0, "%d%%",
+            "How far a stick must move before it counts. Raise it if your hero drifts or the camera creeps with the "
+            "stick at rest (a worn controller). 0% passes the stick through as it is.", nullptr);
+    opt_int("Stick sensitivity", &g_settings.stick_sens, 50, 200, 10, 100, "%d%%",
+            "Above 100% the stick reaches full speed with less tilt; below 100% it needs more. 100% is the "
+            "stick as it is.", nullptr);
     opt_toggle("Rumble", &g_settings.rumble, true, "Controller vibration.");
     if (g_settings.rumble) {
         static const char *const pct[] = {"25%", "50%", "75%", "100%"};

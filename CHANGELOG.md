@@ -2,6 +2,61 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.4.0 (2026-12-08)
+Many new options, several of them ideas from NSD3Recomp (written as our own code). Everything new is off or unchanged
+by default: the game plays as before until you turn something on.
+
+Fixes
+- **120 fps: no more double image on moving characters.** At 120 fps characters moved a whole step on one frame and
+  not at all on the next while the camera moved smoothly (the "ghosting"). They now move evenly every frame. 120 fps
+  is no longer called experimental.
+- **Couch co-op: players 2-4 have their own saves.** Every extra player used to sign in as player 1: they chose from
+  player 1's heroes and both wrote player 1's save (the stash, gold and Paragon of whoever saved last won). Now each
+  extra player has their own heroes, stash and Paragon. PC Settings > Video > Player > "Players 2-4 save": Their own
+  saves (default) / Player 1's heroes (the old way) / Guests (nothing saved).
+- The game's visibility checks get real answers from the graphics card (they always said "hidden" before).
+- A shader translation bug fixed (it broke the Darkening of Tristram look; nothing else used it).
+- When the game stops with an error, the message offers to open a ready-made GitHub bug report in your browser
+  (version, system, graphics card and the error lines, your user name taken out; nothing is sent until you press
+  Submit there).
+
+New in PC Settings > Video
+- **PS4 textures**: sharper textures (many twice the Switch's size) made from your own PS4 copy of the game. "Convert
+  PS4 textures" asks for the folder with Act1.cpk ... Act5.cpk, ClientCommon.cpk and the update's Patch*.cpk files
+  (about 12 GB) and converts them on your PC (about 3 GB, a minute or two). Nothing is shared or uploaded. Textures
+  the PS4 copy doesn't have stay the Switch's.
+- **Aspect ratio: Fill window**: ultrawide screens (21:9, 32:9) show more of the world at the sides, nothing
+  stretched, the HUD at the screen edges. (#8)
+- **Texture detail** (Normal / Sharper / Sharpest), **Sharper shadows** (2048 shadow map), **Full effects in co-op**
+  (the game lowers effects when a second player joins; this keeps them).
+- **Picture look** (Vivid, Gritty, Black and white, Sepia, Warm, Cold, Bleached), **Distance haze**, **Outlines**,
+  **Dark corners**, **Film grain**.
+- **Text size** (Normal / Larger / Largest).
+- **LAN play (home network)** (Video > Player): the game's own Local Communication mode between PCs on your home
+  network. Host: main menu > Network Settings > Local Communication, then start your game. Join: in your game open
+  the pause menu, press R (View Players Nearby), pick the host, Join Party, then Enter Game. Seasonal heroes play only
+  with seasonal heroes (the game's own rule). Windows asks to allow the game through its firewall: allow it for
+  Private networks. Tested with two copies on one PC; between two PCs it is not tested yet - please report how it
+  goes.
+
+New in PC Settings > Controls
+- **Mouse**: Off / Menus only / Menus and play (walk toward the pointer with the left button, attack toward it with
+  the right; click menus).
+- **Stick dead zone** and **Stick sensitivity**.
+
+New in PC Settings > Mods
+- Comfort: No Achievement Pop-ups, Hide HUD, Hide Target Health Bar, Quiet Start, No Target Glow On Monsters,
+  No Red Outline On Monsters, Pick Up Legendaries Automatically, Darkening of Tristram Look.
+- Cheats: No Torment-Only Drops Limit, Permanent Nephalem Glory, Item Drop Level.
+
+Speed
+- Fewer shader stutters: shaders are prepared while the game loads them, from a list of Diablo III's shaders that
+  now comes with the game. In a first start with empty caches the game waited 0.35 s in all for shaders instead of
+  7.5 s.
+
+- After updating, the first start builds the game code again, once (only the changed part: quick).
+- Also has everything in v1.3.27 below.
+
 ## v1.3.27 (2026-12-05)
 - **Challenge and Reward popups show their picture and text again with the Fast Gem Upgrades cheat on.** Since
   v1.3.18 that cheat ended every one-time animation of the interface at once, so the popups at the bottom of the

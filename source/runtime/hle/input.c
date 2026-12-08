@@ -41,6 +41,20 @@ static SDL_Gamepad *pad;
 static SDL_Gamepad *coop_pad[4];  // [1..3]
 static _Atomic uint64_t coop_buttons[4];
 static _Atomic int32_t coop_lx[4], coop_ly[4], coop_rx[4], coop_ry[4];
+// Controls > Stick dead zone / Stick sensitivity (idea from NSD3Recomp, own code): a round dead zone (the stick reads
+// 0 inside it, the rest rescaled so movement still starts at 0) and a sensitivity that reaches full tilt sooner
+// (above 100%) or later (below). 0% / 100%: the raw stick, as before.
+static void stick_shape(int32_t *x, int32_t *y) {
+    int dz = g_settings.stick_deadzone, sens = g_settings.stick_sens;
+    if (dz <= 0 && (sens <= 0 || sens == 100)) return;
+    double fx = *x / 32767.0, fy = *y / 32767.0, r = sqrt(fx * fx + fy * fy);
+    double d = dz / 100.0;
+    if (r <= d || r <= 1e-6) { *x = *y = 0; return; }
+    double m = (r - d) / (1 - d) * (sens > 0 ? sens / 100.0 : 1);
+    if (m > 1) m = 1;
+    fx *= m / r, fy *= m / r;
+    *x = (int32_t)lround(fx * 32767), *y = (int32_t)lround(fy * 32767);
+}
 static void *coop_style_ev[4];    // KEvent* bound by BindNpadStyleSetUpdateEvent, per player id
 static bool coop_fake[4];         // (test: D3_TEST_P2_AT / D3_TEST_P2, a scripted player 2 with no controller)
 static int coop_slot_of(SDL_JoystickID id) {
@@ -315,10 +329,10 @@ static void recompute_pad(void) {
     b = d3_menu_shoulders(0, b, host) | d3_view_minus(pad, host);
     pad_buttons = b;
     if (!pad || host_test) { pad_lx = test_lx, pad_ly = test_ly, pad_rx = pad_ry = 0; return; }
-    pad_lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-    pad_ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-    pad_rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
-    pad_ry = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    int32_t lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+    int32_t rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), ry = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+    stick_shape(&lx, &ly), stick_shape(&rx, &ry);
+    pad_lx = lx, pad_ly = ly, pad_rx = rx, pad_ry = ry;
 }
 
 // Every press reaches the game, however short. recompute_pad reads the pad as it is now, so a quick tap whose press
@@ -352,8 +366,88 @@ static void note_press(uint64_t down, uint64_t up) {
     }
 }
 
+// ------------------------------------------------------------------ Diablo III mouse (Controls > Mouse, off by default)
+// hle/d3_mouse.c has the rest; work\nsd3\mouse_integration.md. A mouse button's job is set when it is pressed: in the
+// game's menus (d3_menu_open) left = A, right = B, the side buttons (X1 / X2) = L / R (tabs); in play, with "Menus and
+// play", left held = walk toward the pointer, right held = A aimed at the pointer (fill_state -> d3_mouse_steer). The
+// wheel in the game's menus = d-pad up / down, one step per notch. A play button stops counting when a menu opens (an A
+// held on an NPC opens the talk window: it must not pick its first line) until it is pressed again; leaving the window
+// or opening our menu lets every mouse button go. Off: none of this runs (mouse events change nothing, as before).
+static _Atomic uint64_t mouse_pad;   // game buttons held by mouse buttons in the game's menus
+static _Atomic uint32_t mouse_play;  // play: bit 0 left held (walk), bit 1 right held (aimed A)
+static uint8_t mouse_role[8];        // per SDL mouse button, set at its press: 0 none, 1 menu button, 2 play (UI thread)
+static volatile float mouse_px, mouse_py;  // the pointer in window pixels (UI thread writes)
+static _Atomic uint32_t mouse_moves;       // counts pointer moves (the rings' hover: only after a move)
+static volatile int mouse_known;
+static bool mouse_on(void) { return game_is_d3() && g_settings.d3_mouse > 0; }
+bool input_mouse_get(float *px, float *py, uint32_t *moves) {  // (any thread)
+    if (!mouse_known) return false;
+    *px = mouse_px, *py = mouse_py;
+    if (moves) *moves = mouse_moves;
+    return true;
+}
+static float mouse_density(void) {
+    extern SDL_Window *ui_window(void);
+    SDL_Window *w = ui_window();
+    float d = w ? SDL_GetWindowPixelDensity(w) : 1.0f;
+    return d > 0 ? d : 1.0f;
+}
+static void mouse_note_pos(float x, float y) {  // (window points, as SDL's mouse events)
+    float d = mouse_density();
+    mouse_px = x * d, mouse_py = y * d, mouse_known = 1;
+}
+static uint64_t mouse_menu_bits(int button) {
+    switch (button) {
+    case SDL_BUTTON_LEFT: return 1ull << BTN_A;
+    case SDL_BUTTON_RIGHT: return 1ull << BTN_B;
+    case SDL_BUTTON_X1: return 1ull << BTN_L;
+    case SDL_BUTTON_X2: return 1ull << BTN_R;
+    default: return 0;
+    }
+}
+static void mouse_release_all(void) {  // (UI thread)
+    memset(mouse_role, 0, sizeof mouse_role);
+    uint64_t was = atomic_exchange(&mouse_pad, 0);
+    atomic_fetch_and(&press_unseen, ~was);
+    mouse_play = 0;
+}
+static void mouse_button(int button, bool down) {  // (UI thread)
+    if (button <= 0 || button >= (int)sizeof mouse_role) return;
+    int was = mouse_role[button];
+    uint64_t bits = mouse_menu_bits(button);
+    uint32_t play = button == SDL_BUTTON_LEFT ? 1 : button == SDL_BUTTON_RIGHT ? 2 : 0;
+    if (was == 1) { atomic_fetch_and(&mouse_pad, ~bits); if (!down) note_press(0, bits); }  // (a release; or a press
+    if (was == 2) atomic_fetch_and(&mouse_play, ~play);                                     //  whose release went elsewhere)
+    mouse_role[button] = 0;
+    if (!down) return;
+    if (d3_menu_open()) {
+        if (!bits) return;
+        mouse_role[button] = 1;
+        atomic_fetch_or(&mouse_pad, bits);
+        note_press(bits, 0);
+    } else if (g_settings.d3_mouse >= 2 && play) {
+        mouse_role[button] = 2;
+        atomic_fetch_or(&mouse_play, play);
+    }
+    if (getenv("D3_LOG_MOUSE"))
+        LOG("[mouse] button %d down: %s\n", button, mouse_role[button] == 1 ? "menu button" : mouse_role[button] == 2 ?
+            (play == 1 ? "walk" : "aimed A") : "nothing");
+}
+static void mouse_wheel(const SDL_MouseWheelEvent *w) {  // (UI thread) in the game's menus: d-pad up / down
+    static float acc;
+    float y = w->direction == SDL_MOUSEWHEEL_FLIPPED ? -w->y : w->y;
+    if (!d3_menu_open()) { acc = 0; return; }
+    acc += y;
+    uint64_t bit = 0;
+    if (acc >= 1) bit = 1ull << BTN_UP, acc -= 1;
+    else if (acc <= -1) bit = 1ull << BTN_DOWN, acc += 1;
+    if (acc > 1 || acc < -1) acc = 0;  // (a fast spin: one step per event, the rest dropped)
+    if (bit) note_press(bit, 0), note_press(0, bit);  // (a short press: the game's next polls see it)
+}
+
 // Forget held keys (the menu took focus); the gamepad is re-read on its next event.
 void input_reset(void) {
+    mouse_release_all();
     press_unseen = 0, tap_buttons = 0;
     rumble_clear();
     memset(keys_down, 0, sizeof keys_down);
@@ -375,6 +469,7 @@ static bool test_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: return e->gbutton.which == TEST_DEVICE;
     case SDL_EVENT_MOUSE_MOTION: return e->motion.which == TEST_DEVICE;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: return e->button.which == TEST_DEVICE;
+    case SDL_EVENT_MOUSE_WHEEL: return e->wheel.which == TEST_DEVICE;
     default: return false;
     }
 }
@@ -417,6 +512,9 @@ void input_cursor_event(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:  // (a modifier alone - Cmd / Alt for switching apps - isn't play)
         hide = !e->key.repeat && !(e->key.scancode >= SDL_SCANCODE_LCTRL && e->key.scancode <= SDL_SCANCODE_RGUI);
+        // (Diablo III, Controls > Mouse = Menus and play: the keys go with the mouse - skills on 1-4 while it aims - so
+        // they leave the pointer shown)
+        if (game_is_d3() && g_settings.d3_mouse >= 2) hide = false;
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: hide = true; break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: hide = abs(e->gaxis.value) > 12000; break;  // (stick drift stays below)
@@ -596,10 +694,16 @@ static void coop_recompute(int i) {
     for (int k = 0; k < BIND_PAD_COUNT; k++)
         if (g_bind_pad[k] >= 0 && g_bind_pad[k] < PADB_HOST_COUNT && (host >> g_bind_pad[k] & 1)) b |= 1ull << k;
     coop_buttons[i] = d3_menu_shoulders(i, b, host) | d3_view_minus(g, host);
-    coop_lx[i] = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX);
-    coop_ly[i] = -SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
-    coop_rx[i] = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX);
-    coop_ry[i] = -SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY);
+    {   // (LARECOMP_LOG_COOP=1: each change of a co-op player's buttons)
+        static int log = -1;
+        static uint64_t last[4];
+        if (log < 0) log = getenv("LARECOMP_LOG_COOP") != NULL;
+        if (log && coop_buttons[i] != last[i]) { last[i] = coop_buttons[i]; LOG("[input] player %d buttons %#llx (host %#x)\n", i + 1, (unsigned long long)last[i], host); }
+    }
+    int32_t lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), ly = -SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
+    int32_t rx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX), ry = -SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY);
+    stick_shape(&lx, &ly), stick_shape(&rx, &ry);
+    coop_lx[i] = lx, coop_ly[i] = ly, coop_rx[i] = rx, coop_ry[i] = ry;
 }
 static void coop_assign(SDL_JoystickID id) {
     if (!game_is_d3()) return;
@@ -623,8 +727,10 @@ static void coop_remove(SDL_JoystickID id) {
     coop_recompute(i);
     coop_signal(i);
 }
+static SDL_JoystickID g_test_pad2;
 static void open_pad(SDL_JoystickID id) {
     if (!SDL_GetGamepadFromID(id)) SDL_OpenGamepad(id);
+    if (g_test_pad2 && id == g_test_pad2) { coop_assign(id); return; }  // (test: always player 2)
     if (!pad) use_pad(id, "");
     else coop_assign(id);
 }
@@ -702,6 +808,23 @@ void input_handle_event(const SDL_Event *e) {
         }
         recompute_pad();
         break;
+    // (Diablo III, Controls > Mouse; Off: mouse events change nothing here, as before)
+    case SDL_EVENT_MOUSE_MOTION:
+        if (!mouse_on()) break;
+        mouse_note_pos(e->motion.x, e->motion.y);
+        mouse_moves++;
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (!mouse_on()) { if (mouse_known) mouse_release_all(), mouse_known = 0; break; }  // (turned off meanwhile)
+        mouse_note_pos(e->button.x, e->button.y);
+        mouse_button(e->button.button, e->button.down);
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (mouse_on()) mouse_wheel(&e->wheel);
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        if (mouse_known) mouse_release_all();
+        break;
     }
 }
 
@@ -720,6 +843,10 @@ static _Atomic int32_t script_lx, script_ly, script_rx, script_ry;
 // "frame:sdlpad:<button>:frames" / "frame:sdlkey:<key>:frames" hold a controller button / key as real events (down
 //   at frame, up `frames` later): they reach menus and the on-screen keyboard first, as a player's would.
 // "frame:mouse:<dx>/<dy>" moves the mouse by that many points, "frame:mouse:click" clicks it (real events).
+//   (Controls > Mouse tests) "frame:mouse:at=<x>/<y>" moves it to that window point, "frame:mouse:to=<x>/<y>" to that
+//   point of the game's screen (1600 x 900 pixels, the picture's top left = 0/0); "frame:mouse:<b>down|<b>up|<b>click"
+//   and "frame:mouse:<b>hold:<frames>" press / let go / click / hold a button (<b> = l, r, m, x1, x2);
+//   "frame:mouse:wheelup|wheeldown" turns the wheel one notch.
 // "frame:shot:<name>" saves the window (game + menus) to build/<name>.png.
 // "frame:resize:<W>x<H>" resizes the window to W x H points (menu_apply_window_requests: the main thread).
 // LARECOMP_BIND_TEST="frame:pad|key:<input>:<host>,..." starts a rebind capture of <input> (bind_* name: a, zl,
@@ -734,9 +861,33 @@ static void push_key(SDL_Scancode sc, SDL_Keymod mod, bool down) {
     SDL_PushEvent(&e);
 }
 uint32_t g_window_resize_request;  // (W << 16 | H: menu_apply_window_requests applies it)
+// "frame:coop:attach" plugs in a virtual second controller (an SDL virtual gamepad) that always goes to player 2, even
+// with no real controller as player 1; "frame:coop:<button>:frames" holds one of its buttons (names as sdlpad: south,
+// east, start...). For couch co-op tests (player 2 joining, its saves).
+static SDL_Joystick *g_test_pad2_js;  // (g_test_pad2: declared before open_pad)
+static void test_pad2(uint64_t frame, unsigned long start, unsigned long len, const char *arg) {
+    if (!strcmp(arg, "attach")) {
+        if (frame != start || g_test_pad2) return;
+        SDL_VirtualJoystickDesc d;
+        SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        d.name = "Test controller 2";
+        g_test_pad2 = SDL_AttachVirtualJoystick(&d);
+        g_test_pad2_js = g_test_pad2 ? SDL_OpenJoystick(g_test_pad2) : NULL;
+        LOG("[input] test: virtual controller 2 %s\n", g_test_pad2_js ? "attached" : SDL_GetError());
+        if (g_test_pad2) open_pad(g_test_pad2);  // (its added event may not come through here)
+        return;
+    }
+    int b = bind_pad_from_name(arg);
+    if (!g_test_pad2_js || b < 0 || b >= SDL_GAMEPAD_BUTTON_COUNT || (frame != start && frame != start + len)) return;
+    SDL_SetJoystickVirtualButton(g_test_pad2_js, b, frame == start);
+}
 static void test_push(uint64_t frame, unsigned long start, unsigned long len, const char *dev, const char *arg) {
     SDL_Event e;
     memset(&e, 0, sizeof e);
+    if (!strcmp(dev, "coop")) { test_pad2(frame, start, len, arg); return; }
     if (!strcmp(dev, "resize")) {
         unsigned w = 0, h = 0;
         if (frame == start && sscanf(arg, "%ux%u", &w, &h) == 2 && w && h && w < 65536 && h < 65536) {
@@ -751,20 +902,51 @@ static void test_push(uint64_t frame, unsigned long start, unsigned long len, co
         return;
     }
     if (!strcmp(dev, "mouse")) {
-        if (frame != start) return;
-        float mx, my, dx = 0, dy = 0;
-        SDL_GetMouseState(&mx, &my);
-        if (!strcmp(arg, "click")) {
-            e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
-            e.button.which = TEST_DEVICE, e.button.button = SDL_BUTTON_LEFT, e.button.down = true, e.button.clicks = 1;
-            e.button.x = mx, e.button.y = my;
-            SDL_PushEvent(&e);
-            e.type = SDL_EVENT_MOUSE_BUTTON_UP, e.button.down = false;
-        } else {
-            sscanf(arg, "%f/%f", &dx, &dy);
-            e.type = SDL_EVENT_MOUSE_MOTION;
-            e.motion.which = TEST_DEVICE, e.motion.x = mx + dx, e.motion.y = my + dy, e.motion.xrel = dx, e.motion.yrel = dy;
+        // (the pointer the test moved: pushed events don't move SDL's own, so later steps go on from here)
+        static bool moved;
+        static float tx, ty;
+        if (!moved) SDL_GetMouseState(&tx, &ty);
+        static const char *const bnames[] = {"", "l", "m", "r", "x1", "x2"};
+        int button = 0;
+        size_t bl = 0;
+        for (int i = 1; i < 6; i++)
+            if (!strncmp(arg, bnames[i], strlen(bnames[i])) && strlen(bnames[i]) > bl &&
+                (!strcmp(arg + strlen(bnames[i]), "down") || !strcmp(arg + strlen(bnames[i]), "up") ||
+                 !strcmp(arg + strlen(bnames[i]), "click") || !strcmp(arg + strlen(bnames[i]), "hold")))
+                button = i, bl = strlen(bnames[i]);
+        if (!strcmp(arg, "click")) button = SDL_BUTTON_LEFT, bl = 0;  // ("click": the left button, as before)
+        if (button) {
+            const char *what = arg + bl;
+            bool hold = !strcmp(what, "hold");
+            bool at_start = frame == start, at_end = hold && frame == start + len;
+            if (!at_start && !at_end) return;
+            e.button.which = TEST_DEVICE, e.button.button = (Uint8)button, e.button.clicks = 1, e.button.x = tx, e.button.y = ty;
+            bool down = at_start && strcmp(what, "up") != 0, up = at_end || !strcmp(what, "up") || !strcmp(what, "click");
+            if (down) e.type = SDL_EVENT_MOUSE_BUTTON_DOWN, e.button.down = true, SDL_PushEvent(&e);
+            if (up) e.type = SDL_EVENT_MOUSE_BUTTON_UP, e.button.down = false, SDL_PushEvent(&e);
+            return;
         }
+        if (frame != start) return;
+        if (!strcmp(arg, "wheelup") || !strcmp(arg, "wheeldown")) {
+            e.type = SDL_EVENT_MOUSE_WHEEL;
+            e.wheel.which = TEST_DEVICE, e.wheel.y = !strcmp(arg, "wheelup") ? 1.0f : -1.0f;
+            e.wheel.direction = SDL_MOUSEWHEEL_NORMAL, e.wheel.mouse_x = tx, e.wheel.mouse_y = ty;
+            SDL_PushEvent(&e);
+            return;
+        }
+        float nx = tx, ny = ty, ax, ay;
+        if (sscanf(arg, "at=%f/%f", &ax, &ay) == 2) nx = ax, ny = ay;  // window points
+        else if (sscanf(arg, "to=%f/%f", &ax, &ay) == 2) {               // the game's screen pixels (1600 x 900)
+            extern bool d3_mouse_window_point(float gx, float gy, float *px, float *py);
+            float px, py, d = mouse_density();
+            if (!d3_mouse_window_point(ax, ay, &px, &py)) { LOG("[input] test: mouse to=%s: no picture yet\n", arg); return; }
+            nx = px / d, ny = py / d;
+        } else if (sscanf(arg, "%f/%f", &ax, &ay) == 2) nx = tx + ax, ny = ty + ay;  // by that many points
+        else return;
+        e.type = SDL_EVENT_MOUSE_MOTION;
+        e.motion.which = TEST_DEVICE, e.motion.x = nx, e.motion.y = ny, e.motion.xrel = nx - tx, e.motion.yrel = ny - ty;
+        if (getenv("D3_LOG_MOUSE")) LOG("[input] test: mouse to (%.0f, %.0f) points\n", nx, ny);
+        tx = nx, ty = ny, moved = true;
         SDL_PushEvent(&e);
         return;
     }
@@ -827,7 +1009,7 @@ static void host_test_frame(uint64_t frame) {
             char dev[8] = "", name[400] = "";
             if (sscanf(tok, "%lu:%7[a-z]:%399[^:]:%lu", &start, dev, name, &len) < 3) continue;
             if (!strcmp(dev, "type") || !strcmp(dev, "sdlpad") || !strcmp(dev, "sdlkey") || !strcmp(dev, "shot") ||
-                !strcmp(dev, "resize") || !strcmp(dev, "mouse")) {
+                !strcmp(dev, "resize") || !strcmp(dev, "mouse") || !strcmp(dev, "coop")) {
                 test_push(frame, start, len, dev, name);
                 continue;
             }
@@ -969,7 +1151,7 @@ void input_frame(uint64_t frame) {
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
 
 // Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
-uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons) | script_buttons; }
+uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | mouse_pad) | script_buttons; }
 
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
@@ -1229,7 +1411,7 @@ d3_skip_ticks:;
     if (game_is_d3()) { extern void d3_mods_pump(Cpu *c); d3_mods_pump(c); }  // (offline seasons / buffs: d3_mods.c)
     if (game_is_d3()) { extern void d3_music_tick(Cpu *c); d3_music_tick(c); }  // (Music volume: d3_volume.c)
     bool menu = menu_input_captured();  // the overlay menu / name entry has the controls (typing there isn't for the game)
-    uint64_t held = key_buttons | pad_buttons;
+    uint64_t held = key_buttons | pad_buttons | mouse_pad;
     atomic_fetch_and(&press_unseen, ~held);  // (the game sees these now)
     static uint64_t tap, tap_frame;  // (pressed and released since the last poll: held for the rest of this frame)
     {
@@ -1257,6 +1439,17 @@ d3_skip_ticks:;
     key_sticks(&klx, &kly, &krx, &kry);
     int32_t lx = clamp_axis((menu ? 0 : klx + pad_lx) + script_lx), ly = clamp_axis((menu ? 0 : kly + pad_ly) + script_ly);
     int32_t rx = clamp_axis((menu ? 0 : krx + pad_rx) + script_rx), ry = clamp_axis((menu ? 0 : kry + pad_ry) + script_ry);
+    if (game_is_d3()) {  // Controls > Mouse = Menus and play: player 1's stick toward the pointer (hle/d3_mouse.c)
+        extern bool d3_mouse_steer(Cpu *c, uint32_t play, int32_t *lx, int32_t *ly);
+        uint32_t play = g_settings.d3_mouse >= 2 ? (uint32_t)mouse_play : 0;
+        if (play && (menu || d3_menu_open())) {  // (a menu opened: the button waits for its next press)
+            atomic_fetch_and(&mouse_play, ~play);
+            play = 0;
+        }
+        int32_t mx, my;
+        if (d3_mouse_steer(c, play, &mx, &my)) lx = mx, ly = my;
+        if (play & 2) b |= 1ull << BTN_A;
+    }
     extern bool mirror_input(void);  // mirror mode, the world on screen (runtime/hle/mirror.c): left and right swap
     bool mirrored = !menu && mirror_input();
     if (mirrored) {

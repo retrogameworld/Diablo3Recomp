@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "hle.h"
 #include "platform.h"
@@ -71,7 +72,101 @@ static void cl_check(uint64_t a, uint64_t lr) {
     }
 }
 
+// LARECOMP_FNPROF_ARGS=<hex addr>[,...] (up to 8): log x0-x3 and the return address on the first 40 entries of each
+// listed function inside the window, plus 4 words at x1 and 8 words at [x1] when they are guest pointers (bring-up:
+// arguments and the object an argument points to)
+static uint64_t ar_addr[8];
+static int ar_n = -1;
+static _Atomic int ar_count[8];
+static int guest_ptr(uint64_t p) { return p >= 0x7000000000ull && p < 0x7800000000ull && !(p & 7); }
+static void ar_check(uint64_t a, uint64_t lr) {
+    if (ar_n < 0) {
+        int n = 0;
+        for (const char *p = getenv("LARECOMP_FNPROF_ARGS"); p && *p && n < 8;) {
+            ar_addr[n++] = strtoull(p, (char **)&p, 16);
+            while (*p == ',' || *p == ' ') p++;
+        }
+        ar_n = n;
+    }
+    for (int i = 0; i < ar_n; i++) {
+        if (ar_addr[i] != a) continue;
+        Cpu *c = kernel_current_cpu();
+        if (!c) return;
+        static uint64_t saved_x1;  // (x1 at the last entry of the first listed function: DEREF register 99)
+        if (i == 0) saved_x1 = c->x[1];
+        static uint64_t skip = ~0ull;  // LARECOMP_FNPROF_ARGS_SKIPX0=<hex>: leave out entries with this x0
+        if (skip == ~0ull) skip = getenv("LARECOMP_FNPROF_ARGS_SKIPX0") ? strtoull(getenv("LARECOMP_FNPROF_ARGS_SKIPX0"), NULL, 16) : 0;
+        if (skip && c->x[0] == skip) return;
+        static uint64_t only_lr = ~0ull;  // LARECOMP_FNPROF_ARGS_LR=<hex>: only entries from this return address
+        if (only_lr == ~0ull) only_lr = getenv("LARECOMP_FNPROF_ARGS_LR") ? strtoull(getenv("LARECOMP_FNPROF_ARGS_LR"), NULL, 16) : 0;
+        if (only_lr && lr != only_lr) return;
+        if (atomic_fetch_add(&ar_count[i], 1) >= 40) return;
+        uint64_t x1 = c->x[1];
+        LOG("[fnprof-args] %llx from %llx: x0 %llx x1 %llx x2 %llx x3 %llx\n", (unsigned long long)a,
+            (unsigned long long)lr, (unsigned long long)c->x[0], (unsigned long long)x1, (unsigned long long)c->x[2],
+            (unsigned long long)c->x[3]);
+        // LARECOMP_FNPROF_ARGS_DEREF=<reg>:<off>,<off>,...,<last>[/...]: from x<reg>, follow pointers at each offset,
+        // then log the 32-bit value at the last offset (a field of an object the caller keeps in a register)
+        for (const char *d = getenv("LARECOMP_FNPROF_ARGS_DEREF"); d && *d;) {
+            int reg = (int)strtol(d, (char **)&d, 10);
+            if (*d++ != ':' || reg < 0 || (reg > 30 && reg != 99)) break;
+            uint64_t p = reg == 99 ? saved_x1 : c->x[reg];
+            int ok = 1;
+            for (;;) {
+                uint64_t off = strtoull(d, (char **)&d, 16);
+                if (*d == ',') {
+                    d++;
+                    if (p + off < 0x7000000000ull || p + off >= 0x7800000000ull) {
+                        LOG("[fnprof-args]   x%d chain stops at %llx + %llx\n", reg, (unsigned long long)p,
+                            (unsigned long long)off);
+                        ok = 0;
+                        break;
+                    }
+                    memcpy(&p, (const void *)(uintptr_t)(p + off), 8);  // (objects may be 4-aligned)
+                } else {
+                    if (ok && p + off >= 0x7000000000ull && p + off < 0x7800000000ull)
+                        LOG("[fnprof-args]   x%d chain -> %llx: u32 %x\n", reg, (unsigned long long)(p + off),
+                            *(const uint32_t *)(uintptr_t)(p + off));
+                    break;
+                }
+            }
+            if (!ok) LOG("[fnprof-args]   x%d chain: not a pointer\n", reg);
+            while (*d && *d != ';' && *d != '/') d++;  // ('/' too: test scripts split their env lists at ';')
+            if (*d == ';' || *d == '/') d++;
+        }
+        if (getenv("LARECOMP_FNPROF_ARGS_OBJ")) {  // (+ 0xc0 bytes at x0 and at x1: two objects compared)
+            for (int k = 0; k < 2; k++) {
+                uint64_t o = c->x[k];
+                if (!guest_ptr(o)) continue;
+                const uint64_t *w = (const uint64_t *)(uintptr_t)o;
+                for (int r = 0; r < 24; r += 6)
+                    LOG("[fnprof-args]   x%d+%02x: %llx %llx %llx %llx %llx %llx\n", k, r * 8, (unsigned long long)w[r],
+                        (unsigned long long)w[r + 1], (unsigned long long)w[r + 2], (unsigned long long)w[r + 3],
+                        (unsigned long long)w[r + 4], (unsigned long long)w[r + 5]);
+                if (guest_ptr(w[2])) {  // (bdCommonAddr: m_localAddrs data at +0x10 - the first bdAddr)
+                    const uint64_t *v = (const uint64_t *)(uintptr_t)w[2];
+                    LOG("[fnprof-args]   x%d [+10]: %llx %llx %llx %llx\n", k, (unsigned long long)v[0],
+                        (unsigned long long)v[1], (unsigned long long)v[2], (unsigned long long)v[3]);
+                }
+            }
+        }
+        if (guest_ptr(x1)) {
+            const uint64_t *w = (const uint64_t *)(uintptr_t)x1;
+            LOG("[fnprof-args]   [x1] %llx %llx %llx %llx\n", (unsigned long long)w[0], (unsigned long long)w[1],
+                (unsigned long long)w[2], (unsigned long long)w[3]);
+            if (guest_ptr(w[0])) {
+                const uint64_t *v = (const uint64_t *)(uintptr_t)w[0];
+                LOG("[fnprof-args]   [[x1]] %llx %llx %llx %llx %llx %llx %llx %llx\n", (unsigned long long)v[0],
+                    (unsigned long long)v[1], (unsigned long long)v[2], (unsigned long long)v[3], (unsigned long long)v[4],
+                    (unsigned long long)v[5], (unsigned long long)v[6], (unsigned long long)v[7]);
+            }
+        }
+        return;
+    }
+}
+
 void fnprof_hit(uint64_t a, uint64_t lr, uint64_t x0) {
+    if (ar_n) ar_check(a, lr);
     if (bt_n) bt_check(a, lr, x0);
     if (cl_n) cl_check(a, lr);
     uint32_t h = (uint32_t)((a >> 2) * 0x9E3779B1u) & (NSLOT - 1);

@@ -262,6 +262,7 @@ int main(int argc, char **argv) {
             extern void launcher_run(const char *root);
             launcher_run(root);
         }
+        { extern uint64_t renderer_present_count(void); settings_start_arm(renderer_present_count()); }  // (safe start)
         boot(root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();

@@ -1247,16 +1247,38 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x5cc0000000000000ull, 0xfff0000000000000ull) || OPM(0x4cc0000000000000ull, 0xfff0000000000000ull) ||
                OPM(0x38c0000000000000ull, 0xfef0000000000000ull)) {  // IADD3
         bool wcc3 = bits(w, 47, 1), x3 = bits(w, 48, 1);
+        // Register form only (in the cbuf / immediate forms these bits belong to the operand): each operand's half
+        // (bits 35 / 33 / 31 for a / b / c: 0 all, 1 low 16 bits, 2 high 16 bits) and a shift of a + b before c is
+        // added (bits 37-38: 1 .RS right by 16, 2 .LS left by 16). The compiler's unsigned multiply-high idiom (XMAD x4
+        // then IADD3.RS: division by a constant, x / 3, x % 3) needs both; ignored, the Darkening of Tristram retro
+        // pass (fs 75cad8f20d6c5a33) got x % 3 = huge for its world-space dither cells: one dither value over whole
+        // half-screens, split by a straight diagonal line. .RS keeps the carry out of a + b (33-bit sum; nvcc's exact
+        // mulhi relies on it) when neither is negated.
+        bool reg3 = OPM(0x5cc0000000000000ull, 0xfff0000000000000ull);
+        int sh3 = reg3 ? (int)bits(w, 37, 2) : 0;
+        char ea[96], eb[160], ec[96];
+        {
+            const char *sa = R(a), *sb = B(false), *sc = R((int)bits(w, 39, 8));
+            int ha = reg3 ? (int)bits(w, 35, 2) : 0, hb = reg3 ? (int)bits(w, 33, 2) : 0, hc = reg3 ? (int)bits(w, 31, 2) : 0;
+            snprintf(ea, sizeof ea, ha == 1 ? "(%s & 0xFFFFu)" : ha == 2 ? "(%s >> 16)" : "%s", sa);
+            snprintf(eb, sizeof eb, hb == 1 ? "(%s & 0xFFFFu)" : hb == 2 ? "(%s >> 16)" : "%s", sb);
+            snprintf(ec, sizeof ec, hc == 1 ? "(%s & 0xFFFFu)" : hc == 2 ? "(%s >> 16)" : "%s", sc);
+        }
+        const char *na = bits(w, 51, 1) ? "-" : "", *nb = bits(w, 50, 1) ? "-" : "", *nc = bits(w, 49, 1) ? "-" : "";
         if (wcc3 || x3) {  // carry in/out (64-bit address math)
             c->uses_cc = true;
-            sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(%s%s) + ulong(%s%s)%s;\n", bits(w, 51, 1) ? "-" : "", R(a),
-               bits(w, 50, 1) ? "-" : "", B(false), bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)), x3 ? " + ulong(cc)" : "");
+            sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(%s%s) + ulong(%s%s)%s;\n", na, ea, nb, eb, nc, ec, x3 ? " + ulong(cc)" : "");
             if (wcc3) sp(&c->body, "      cc = uint(sum >> 32) & 1u;\n");
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = uint(sum);\n", d); }
             sp(&c->body, "    }\n");
+        } else if (sh3 == 1 && !*na && !*nb) {
+            snprintf(t, sizeof t, "(uint((ulong(%s) + ulong(%s)) >> 16) + %s%s)", ea, eb, nc, ec);
+            set_reg(c, d, t);
+        } else if (sh3 == 1 || sh3 == 2) {
+            snprintf(t, sizeof t, "(((%s%s + %s%s) %s 16) + %s%s)", na, ea, nb, eb, sh3 == 1 ? ">>" : "<<", nc, ec);
+            set_reg(c, d, t);
         } else {
-            sprintf(t, "(%s%s + %s%s + %s%s)", bits(w, 51, 1) ? "-" : "", R(a), bits(w, 50, 1) ? "-" : "", B(false),
-                    bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)));
+            snprintf(t, sizeof t, "(%s%s + %s%s + %s%s)", na, ea, nb, eb, nc, ec);
             set_reg(c, d, t);
         }
     } else if (OPM(0x5c18000000000000ull, 0xfff8000000000000ull) || OPM(0x4c18000000000000ull, 0xfff8000000000000ull) ||

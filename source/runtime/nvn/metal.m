@@ -1316,6 +1316,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         float crop[4];  // uv origin and size
         widescreen_present_crop(frame, shape, crop, &vx, &vy, &vw, &vh);
         widescreen_set_factor((float)shape);
+        extern void d3_mouse_present_rect(double, double, double, double, const float *);  // (hle/d3_mouse.c: the
+        d3_mouse_present_rect(vx, vy, vw, vh, crop);  // pointer -> the game's pixels)
         output_scale_log((unsigned long long)frame, dw, dh, &os);  // (diagnostics: [scale] on a change)
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);

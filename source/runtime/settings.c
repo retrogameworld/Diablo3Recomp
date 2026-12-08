@@ -43,6 +43,7 @@ Settings g_settings = {
     .movie_audio = true,
     .rumble = true,
     .rumble_strength = 100,
+    .stick_sens = 100,
     .controller_light = true,
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
@@ -57,6 +58,7 @@ Settings g_settings = {
     .sharpen = 5,
     .hd_textures = 1,
     .gtao = 0,
+    .d3_look_strength = 100,
     .d3_zoom = 100,
     .frame_rate = 60,
     .game_fxaa = 0,
@@ -171,10 +173,83 @@ void settings_resolve_defaults(bool integrated) {
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
 
+// ------------------------------------------------------------------ safe start
+// (idea from NSD3Recomp's safe start; our own code) <settings file>.starting counts starts that never got going: written
+// when the settings are first read and again when the game boots (PLAY), removed once the start screen has shown for a
+// few seconds or the game has drawn 600 frames since it booted. Two failed starts in a row (a crash, a hang, a black
+// screen closed by the player) and the third start goes back to the display / graphics defaults - the settings most
+// likely to stop the game starting - after copying larecomp.ini to larecomp.ini.before_safe_start. Gameplay settings,
+// cheats and bindings are kept. D3_SAFE_START_AFTER=<n>: after n failed starts instead (0: never).
+bool g_safe_start;           // this start went back to the safe display settings
+static int g_start_count;    // failed starts in a row, this one included
+static int g_safe_failed;    // (safe start: the failed starts before it)
+static bool g_start_pending; // the marker is there for this start
+static uint64_t g_start_armed_frame;
+static void start_mark_path(char *out, size_t n) { snprintf(out, n, "%s.starting", SETTINGS_FILE); }
+static void start_mark_write(void) {
+    char p[1200];
+    start_mark_path(p, sizeof p);
+    FILE *m = fopen(p, "w");
+    if (m) { fprintf(m, "%d\n", g_start_count); fclose(m); }
+    g_start_pending = true;
+}
+void settings_start_ok(const char *why) {
+    if (!g_start_pending) return;
+    g_start_pending = false;
+    char p[1200];
+    start_mark_path(p, sizeof p);
+    remove(p);
+    g_start_count = 0;
+    LOG("[settings] start ok (%s)\n", why);
+}
+void settings_start_arm(uint64_t frame) {  // (the game boots: main.c boot)
+    settings_load();  // (the count from the last starts first: without the start screen nothing has read it yet)
+    if (!g_start_pending) g_start_count++;  // (still pending since the settings were read: the same start)
+    g_start_armed_frame = frame;
+    start_mark_write();
+}
+void settings_start_frame(uint64_t frame) {  // (each game frame: device.c present_hooks)
+    if (g_start_pending && frame >= g_start_armed_frame + 600) settings_start_ok("600 frames drawn");
+}
+static void safe_start_apply(int failed) {
+    char bak[1200];
+    snprintf(bak, sizeof bak, "%s.before_safe_start", SETTINGS_FILE);
+    FILE *in = fopen(SETTINGS_FILE, "rb"), *out = in ? fopen(bak, "wb") : NULL;
+    if (in && out) { char buf[4096]; size_t n; while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out); }
+    if (out) fclose(out);
+    if (in) fclose(in);
+    g_settings.display_mode = DISPLAY_BORDERLESS, g_settings.fullscreen = true;
+    g_settings.res_auto = true, g_settings.upscaler_auto = true;  // (the GPU's defaults: settings_resolve_defaults)
+    g_settings.frame_rate = 60;
+    g_settings.gtao = 0;
+    g_settings.d3_zoom = 100;
+    g_settings.hd_textures = 1;
+    g_settings.ps4_textures = 0;  // (the larger textures need more memory)
+    g_settings.d3_shadows = 0;
+    LOG("[settings] SAFE START: the last %d starts didn't get going, so the display settings are back to their defaults "
+        "(Borderless windowed, Internal resolution auto, 60 fps, Ambient Occlusion Off, Camera zoom 100%%, PS4 textures and Sharper shadows Off); the old "
+        "settings are in %s\n", failed, bak);
+}
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
     loaded = true;
+    {   // safe start: the failed starts before this one
+        char p[1200];
+        start_mark_path(p, sizeof p);
+        FILE *m = fopen(p, "r");
+        int prev = 0;
+        if (m) { if (fscanf(m, "%d", &prev) != 1) prev = 0; fclose(m); }
+        const char *e = getenv("D3_SAFE_START_AFTER");
+        int after = e && *e ? atoi(e) : 2;
+        g_safe_start = after > 0 && prev >= after;
+        g_safe_failed = prev;
+        g_start_count = g_safe_start ? 1 : prev + 1;
+        start_mark_write();
+        if (prev) LOG("[settings] %d start%s before this one didn't get going%s\n", prev, prev == 1 ? "" : "s",
+                      g_safe_start ? ": safe start" : "");
+    }
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) return;
     char line[256];
@@ -206,6 +281,9 @@ void settings_load(void) {
         else if (!strcmp(key, "d3_season")) g_settings.d3_season = atoi(val);
         else if (!strcmp(key, "d3_buffs")) g_settings.d3_buffs = (unsigned)strtoul(val, NULL, 0);
         else if (!strcmp(key, "d3_cheats")) g_settings.d3_cheats = (unsigned)strtoul(val, NULL, 0);
+        else if (!strcmp(key, "d3_wide")) g_settings.d3_wide = atoi(val) != 0;
+        else if (!strcmp(key, "d3_extras")) g_settings.d3_extras = (unsigned)strtoul(val, NULL, 0);
+        else if (!strcmp(key, "d3_item_level")) { int v = atoi(val); g_settings.d3_item_level = v < 0 ? 0 : v > 70 ? 70 : v; }
         else if (!strcmp(key, "d3_loot")) g_settings.d3_loot = atoi(val);
         else if (!strcmp(key, "d3_move")) g_settings.d3_move = atoi(val);
         else if (!strcmp(key, "d3_atk")) g_settings.d3_atk = atoi(val);
@@ -236,7 +314,19 @@ void settings_load(void) {
         else if (!strcmp(key, "game_fxaa")) g_settings.game_fxaa = atoi(val) != 0;
         else if (!strcmp(key, "frame_rate")) { int v = atoi(val); g_settings.frame_rate = v >= 240 ? 240 : v >= 120 ? 120 : 60; }
         else if (!strcmp(key, "hd_textures")) g_settings.hd_textures = atoi(val) != 0;
+        else if (!strcmp(key, "ps4_textures")) g_settings.ps4_textures = atoi(val) != 0;
+        else if (!strcmp(key, "texture_detail")) { int v = atoi(val); g_settings.d3_texdetail = v < 0 ? 0 : v > 2 ? 2 : v; }
+        else if (!strcmp(key, "d3_shadows")) g_settings.d3_shadows = atoi(val) != 0;
+        else if (!strcmp(key, "d3_coop_effects")) g_settings.d3_coopfx = atoi(val) != 0;
+        else if (!strcmp(key, "d3_text_size")) { int v = atoi(val); g_settings.d3_text_size = v < 0 ? 0 : v > 2 ? 2 : v; }
         else if (!strcmp(key, "d3_zoom")) { int v = atoi(val); g_settings.d3_zoom = v < 100 ? 100 : v > 140 ? 140 : v; }
+        else if (!strcmp(key, "anisotropic")) { int v = atoi(val); g_settings.aniso = v >= 16 ? 16 : v >= 8 ? 8 : v >= 4 ? 4 : v >= 2 ? 2 : 0; }
+        else if (!strcmp(key, "d3_look")) { int v = atoi(val); g_settings.d3_look = v < 0 ? 0 : v > 7 ? 7 : v; }
+        else if (!strcmp(key, "d3_look_strength")) { int v = atoi(val); g_settings.d3_look_strength = v < 0 ? 0 : v > 100 ? 100 : v; }
+        else if (!strcmp(key, "d3_vignette")) { int v = atoi(val); g_settings.d3_vignette = v < 0 ? 0 : v > 100 ? 100 : v; }
+        else if (!strcmp(key, "d3_grain")) { int v = atoi(val); g_settings.d3_grain = v < 0 ? 0 : v > 100 ? 100 : v; }
+        else if (!strcmp(key, "d3_fog")) { int v = atoi(val); g_settings.d3_fog = v < 0 ? 0 : v > 100 ? 100 : v; }
+        else if (!strcmp(key, "d3_depth_lines")) { int v = atoi(val); g_settings.d3_depth_lines = v < 0 ? 0 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "gtao")) { int v = atoi(val); g_settings.gtao = v < 0 ? 0 : v > 2 ? 2 : v; }
         else if (!strcmp(key, "sharpen")) { int v = atoi(val); g_settings.sharpen = v < 0 ? 0 : v > 10 ? 10 : v; }
         else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
@@ -245,8 +335,11 @@ void settings_load(void) {
         else if (!strcmp(key, "key_stick_smooth")) g_settings.key_stick_smooth = atoi(val) != 0;
         else if (!strcmp(key, "voice_language")) g_settings.voice_language = atoi(val);
         else if (!strcmp(key, "key_wheel_steps")) g_settings.key_wheel_steps = atoi(val) != 0;
+        else if (!strcmp(key, "d3_mouse")) { int v = atoi(val); g_settings.d3_mouse = v < 0 ? 0 : v > 2 ? 2 : v; }
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
+        else if (!strcmp(key, "stick_deadzone")) { int v = atoi(val); g_settings.stick_deadzone = v < 0 ? 0 : v > 40 ? 40 : v; }
+        else if (!strcmp(key, "stick_sensitivity")) { int v = atoi(val); g_settings.stick_sens = v < 50 ? 50 : v > 200 ? 200 : v; }
         else if (!strcmp(key, "controller_light")) g_settings.controller_light = atoi(val) != 0;
         else if (!strcmp(key, "background_input")) g_settings.bg_input = atoi(val) != 0;
         else if (!strcmp(key, "move_360")) g_settings.move_360 = atoi(val) != 0;
@@ -285,6 +378,10 @@ void settings_load(void) {
         else if (!strcmp(key, "timer_position")) g_settings.timer_pos = !strcmp(val, "right") ? TIMER_POS_RIGHT : TIMER_POS_LEFT;
         else if (!strcmp(key, "livesplit")) g_settings.livesplit = atoi(val) != 0;
         else if (!strcmp(key, "rando_options")) strlcpy(g_settings.rando_options, val, sizeof g_settings.rando_options);
+        else if (!strcmp(key, "coop_saves")) { int v = atoi(val); g_settings.d3_coop_saves = v < 0 ? 0 : v > 2 ? 2 : v; }
+        else if (!strcmp(key, "lan_play")) g_settings.lan_play = atoi(val) != 0;
+        else if (!strcmp(key, "lan_peers")) strlcpy(g_settings.lan_peers, val, sizeof g_settings.lan_peers);
+        else if (!strcmp(key, "lan_room")) strlcpy(g_settings.lan_room, val, sizeof g_settings.lan_room);
         else if (!strcmp(key, "player_name")) strlcpy(g_settings.player_name, val, sizeof g_settings.player_name);
         else if (!strcmp(key, "livesplit_host")) strlcpy(g_settings.livesplit_host, val, sizeof g_settings.livesplit_host);
         else if (!strcmp(key, "tunic")) col_parse(&g_settings.tunic, val);  // (colour rows: runtime/cosmetic_colour.c)
@@ -314,6 +411,7 @@ void settings_load(void) {
     if (g_settings.effects_volume > 2) g_settings.effects_volume = 2;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
+    if (g_safe_start) { safe_start_apply(g_safe_failed); settings_save(); }
 }
 
 // Written to <file>.tmp and then moved over larecomp.ini in one step (polish pass): written in place, a crash, a power
@@ -352,6 +450,9 @@ static bool settings_write(const char *path) {
     fprintf(f, "d3_season = %d\nd3_buffs = 0x%x\nd3_cheats = 0x%x\n", g_settings.d3_season, g_settings.d3_buffs,
             g_settings.d3_cheats);
     fprintf(f, "d3_loot = %d\nd3_move = %d\nd3_atk = %d\n", g_settings.d3_loot, g_settings.d3_move, g_settings.d3_atk);
+    fprintf(f, "d3_extras = 0x%x\n", g_settings.d3_extras);
+    fprintf(f, "d3_wide = %d\n", g_settings.d3_wide);
+    fprintf(f, "d3_item_level = %d\n", g_settings.d3_item_level);
     // (the multipliers and the stash size: read since v1.3.2 but never written, so a choice made in the menu was gone with
     // the next save - and they only apply after a restart)
     fprintf(f, "d3_xp = %d\nd3_gold = %d\nd3_mats = %d\nd3_stash = %d\n", g_settings.d3_xp, g_settings.d3_gold,
@@ -366,8 +467,20 @@ static bool settings_write(const char *path) {
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpen = %d\n", g_settings.sharpen);
     fprintf(f, "hd_textures = %d\n", g_settings.hd_textures);
+    fprintf(f, "ps4_textures = %d\n", g_settings.ps4_textures);
+    fprintf(f, "texture_detail = %d\n", g_settings.d3_texdetail);
+    fprintf(f, "anisotropic = %d\n", g_settings.aniso);
     fprintf(f, "gtao = %d\n", g_settings.gtao);
+    fprintf(f, "d3_look = %d\n", g_settings.d3_look);
+    fprintf(f, "d3_look_strength = %d\n", g_settings.d3_look_strength);
+    fprintf(f, "d3_vignette = %d\n", g_settings.d3_vignette);
+    fprintf(f, "d3_grain = %d\n", g_settings.d3_grain);
+    fprintf(f, "d3_fog = %d\n", g_settings.d3_fog);
+    fprintf(f, "d3_depth_lines = %d\n", g_settings.d3_depth_lines);
+    fprintf(f, "d3_shadows = %d\n", g_settings.d3_shadows);
+    fprintf(f, "d3_coop_effects = %d\n", g_settings.d3_coopfx);
     fprintf(f, "d3_zoom = %d\n", g_settings.d3_zoom);
+    fprintf(f, "d3_text_size = %d\n", g_settings.d3_text_size);
     fprintf(f, "frame_rate = %d\n", g_settings.frame_rate);
     fprintf(f, "game_fxaa = %d\n", g_settings.game_fxaa);
     fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
@@ -375,9 +488,12 @@ static bool settings_write(const char *path) {
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "key_stick_smooth = %d\n", g_settings.key_stick_smooth);
     fprintf(f, "key_wheel_steps = %d\n", g_settings.key_wheel_steps);
+    fprintf(f, "d3_mouse = %d\n", g_settings.d3_mouse);
     fprintf(f, "voice_language = %d\n", g_settings.voice_language);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
+    fprintf(f, "stick_deadzone = %d\n", g_settings.stick_deadzone);
+    fprintf(f, "stick_sensitivity = %d\n", g_settings.stick_sens);
     fprintf(f, "controller_light = %d\n", g_settings.controller_light);
     fprintf(f, "background_input = %d\n", g_settings.bg_input);
     fprintf(f, "move_360 = %d\nblur_removal = %d\nhide_hero_icon = %d\n", g_settings.move_360, g_settings.blur_removal,
@@ -420,6 +536,10 @@ static bool settings_write(const char *path) {
     bind_settings_save(f);
     fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);
     if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
+    fprintf(f, "coop_saves = %d\n", g_settings.d3_coop_saves);
+    fprintf(f, "lan_play = %d\n", g_settings.lan_play);
+    if (g_settings.lan_peers[0]) fprintf(f, "lan_peers = %s\n", g_settings.lan_peers);
+    if (g_settings.lan_room[0]) fprintf(f, "lan_room = %s\n", g_settings.lan_room);
     if (g_settings.player_name[0]) fprintf(f, "player_name = %s\n", g_settings.player_name);
     bool ok = !ferror(f) && fflush(f) == 0;
     if (fclose(f) != 0) ok = false;

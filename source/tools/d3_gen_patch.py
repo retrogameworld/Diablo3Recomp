@@ -29,6 +29,10 @@ MOD_ENTRIES = [
     0x0c8000,  # CPlayerGetMoveSpeedForStickInput (movement speed)
     0x6cc700,  # PowerGetFormulaValueAtLevel (attack speed)
     0x489280,  # ACDInventoryItemAllowedInSlot (equip in any slot)
+    0x122330,  # sFXPassEnabled (Darkening of Tristram look: the retro pass; d3_extras)
+    0x0da650,  # CWorldIsRetroForLighting (Darkening of Tristram look: grey lights)
+    0x487070,  # ACDCanBeHighlighted (no red outline on monsters; d3_extras)
+    0x7ee280,  # SPlayersUpdate, server, ~1/s (permanent Nephalem Glory; d3_extras)
     0x88dee0,  # LootRollForAncientLegendary (ancient / primal drops)
     0x8128a0,  # sInitializeWorld (god mode, debug flags)
     0x066b10,  # StorageGetPublisherFile (Challenge Rift offline: its two files)
@@ -53,6 +57,10 @@ MOD_ENTRIES = [
     0x882340,  # the transmute's recipe run (D3_MODS_LOG: its answer and error code, GitHub #31)
     0x6a4b20,  # Crafting_GetTransmogSlot(GBID) (transmog any hand look, GitHub #40)
     0x6a5580,  # can this item take this look (transmog any hand look: its per-group rules, GitHub #40)
+    0x276a10,  # FontDefinition::GetPointSizeData (Video > Text size: a larger loaded point size; D3_TEXT_LOG)
+    0x0bb450,  # FloatingDamageNumbersDraw (Text size: damage numbers keep the game's size)
+    0x0bb630,  # FloatingTextDraw (Text size: floating world text keeps the game's size)
+    0x389d40,  # Console::RingWrapper::UpdateInput (Controls > Mouse: pointing at a ring's slot picks it; hle/d3_mouse.c)
 ]
 # Instruction variants, switched at run time (d3_mods_word: 0 = the game's own instruction): main offset ->
 # (the original word, checked by gen.py; [the variant word]) or [(a number, C written by hand)]. d3_mods.c k_sites has
@@ -90,6 +98,39 @@ MOD_VARIANTS = {
     0x6a5620: (0x372002a8, [0xd503201f]),   #   "can this item take this look": item data +0x21 bit 4 (no transmog: set on
                                              #   ethereal items, e.g. Bartuc's Cut-Throat) -> not checked. Every caller
                                              #   (the Mystic's lists, the server's apply) goes through here (GitHub #40)
+    0x158488: (0x321603f4, [0x52810014]),   # shadows (Video > Sharper shadows): SubObjectGfxInit's shadow map size
+                                             #   mov w20,#1024 -> #2048 (the colour, VSM and depth targets, viewport and
+                                             #   blur offsets all take it; the shader's map size already says 2048)
+    0x2c3da0: (0x54000441, [0x14000022]),   # no achievement pop-ups (d3_extras): SMSG_ACHIEVEMENT_AWARDED's no-banner
+                                             #   flag test b.ne -> b (award and reward come before it)
+    # more d3_extras switches (ideas from NSD3Recomp, own code; sites: work\nsd3\sites_gameplay.md)
+    0x89373c: (0x350000c3, [0x14000006]),   # no torment-only gate: sPickItem_PreliminaryFilterOut cbnz -> b
+    0x169e3c: (0x2a1303e1, [0x2a1f03e1]),   # hide HUD: sShowGameUI SetActive(show) -> FALSE: HUD
+    0x169e58: (0x2a1303e1, [0x2a1f03e1]),   #   minimap
+    0x169e74: (0x2a1303e1, [0x2a1f03e1]),   #   main quest region
+    0x169e90: (0x2a1303e1, [0x2a1f03e1]),   #   side quest region
+    0x3d447c: (0x1a9f17f8, [0x2a1f03f8]),   # hide target bar: UIGame::Update's main-monster HP bar fDisplay -> 0
+    0x335b28: (0x52804b14, [0x52800014]),   # quiet start: the autosave notice's 600-tick minimum -> 0 (OnStartupFlowUpdate;
+                                             #   the data-load wait stays). Not opening the window lost the title screen
+    0x310ec4: (0x7100001f, [0x350000a0]),   # no target glow on monsters: RActorHighlight hostile keeps no light
+    0x310ecc: (0x1a881500, [0x52801120]),   #   friendly light id without the cmp's flags
+    0x889bdc: (0x91007280, [(1, '{ extern int d3_mods_item_level(void); int lv_ = d3_mods_item_level(); '
+                                'if (lv_ >= 1 && lv_ <= 70) ST32(c->x[19] + 4ull, (uint32_t)lv_); '
+                                'c->x[0] = c->x[20] + 0x1cull; }')]),
+                                             # item drop level: LooteeInfo::InitializeFromACD (monsters, chests, vendors)
+    # wide screens (Video > Aspect ratio Fill window, GitHub #8): GFXNX64NVN::Init's device size and aspect -> W x 900,
+    # W/900 (runtime/hle/widescreen.c d3_wide_width; the movk at 0xe7860 still puts 900 in x8's upper half)
+    0xe7858: (0xd280c808, [(1, '{ extern uint32_t d3_wide_width(void); c->x[8] = d3_wide_width(); }')]),
+    0xe786c: (0x72a7fc6a, [(1, '{ extern uint32_t d3_wide_aspect_bits(void); c->x[10] = d3_wide_aspect_bits(); }')]),
+    0x88d3d8: (0x54000068, [0x14000003]),   #   the 61-63 -> 64 rule off (LootGetSpecifierForSpecifiedItem)
+    0x895394: (0x540000a8, [0x14000005]),   #   the same (sGetSpecifiersFromModifier)
+    0x27be30: (0xb9406000, [0x52800000]),   # coop effects (Video > Full effects in co-op): VideoPrefs::GetUseLowFXMode
+                                             #   ldr w0,[x0,#0x60] -> mov w0,#0. The game sets low-FX mode when a 2nd local
+                                             #   player joins: particles flagged drop-on-console and some attachments go.
+                                             #   PvP keeps its own check (Attachments: || GameTypeIsPvP)
+    0xa36c34: (0x52a2e813, [0x52a3e813]),   # shadows, 2nd site: sSigmaMemoryInit's graphics persistent heap (XRemoteHeap
+                                             #   the render targets come from) 0x17400000 -> 0x1f400000 (+128 MB): the
+                                             #   2048 map's targets didn't fit (MemAllocTracked failed -> error 0x1 at start)
     0x6a265c: (0xbc685928, [0x1e2e1008]),   # gem100: legendary gem upgrade chance -> 1.0
     0x349ba8: (0xbd406662, [(1, '{ union { uint32_t u; float f; } e = {LD32(c->x[19] + 0x64ull)}, '
                                 'd = {LD32(c->x[19] + 0x68ull)}; '
@@ -266,6 +307,12 @@ REPLACES = [
      '    c->x[0] = (uint32_t)((uint32_t)c->x[21] - (uint32_t)c->x[8]);\n    c->x[30] = 0x70007c5ce0ull; f_7000006fb0(c);\nL_70007c5ce0:;\n',
      '    c->x[0] = (uint32_t)((uint32_t)c->x[21] - (uint32_t)c->x[8]);\n    c->x[30] = 0x70007c5ce0ull; if (!d3_sim_wait((uint32_t)c->x[0])) f_7000006fb0(c);  /* d3_gen_patch.py */\nL_70007c5ce0:;\n',
      'int d3_sim_wait(uint32_t ms);  /* d3_gen_patch.py */\n'),
+    # 25. THE 120 FPS FIX, part 2: CActorMovement::Interpolate's client time (main+0x2b6f50) comes from
+    #     hle/d3_clock.c d3_actor_time at 120 fps (it ran before the frame's clock step: every other frame clamped)
+    ('main_053.c',
+     '    { uint64_t ea = c->x[0] + 0x238ull; c->v[0] = LD32(ea); }\n    { uint64_t ea = c->x[8] + 0x60ull; c->v[2] = LD32(ea); }\n    { uint64_t ea = c->x[0] + 0x23cull; c->v[3] = LD32(ea); }\n',
+     '    { uint64_t ea = c->x[0] + 0x238ull; c->v[0] = LD32(ea); }\n    { uint64_t ea = c->x[8] + 0x60ull; c->v[2] = d3_actor_time(c->x[8], c->x[0], LD32(ea)); }  /* d3_gen_patch.py */\n    { uint64_t ea = c->x[0] + 0x23cull; c->v[3] = LD32(ea); }\n',
+     'uint32_t d3_actor_time(uint64_t cg, uint64_t mv, uint32_t orig);  /* d3_gen_patch.py */\n'),
     # 15. THE 120 FPS FIX: the time the game hands its frame function (main+0x4c8890 -> main+0x40810) is ours above
     #     60 fps (hle/d3_clock.c d3_frame_time; the game's own smoothed frame clock can settle on every second frame)
     ('main_146.c',

@@ -8,6 +8,7 @@
 
 #include "../hle.h"
 #include "../settings.h"
+#include <SDL3/SDL.h>
 
 #define BACKDROP_HASHES 0x71fe31bbf03c3515ull
 
@@ -69,6 +70,41 @@ bool widescreen_allowed(void) {
     return g_allowed && g_settings.aspect == ASPECT_UNLOCKED && !ENV("LARECOMP_NO_WIDESCREEN");
 }
 void widescreen_set_allowed(bool on) { g_allowed = on; }
+
+// ---- Diablo III wide screens (Video > Aspect ratio: Fill window; GitHub #8; work\nsd3\graphics_design.md 1). The game is
+// told, once at boot, that its screen is W x 900 with aspect W/900 (GFXNX64NVN::Init, tools/d3_gen_patch.py 0xe7858 /
+// 0xe786c). Its camera's FOV is vertical, so a wider screen shows more world at the sides, nothing stretched, and its
+// HUD anchors go to the screen edges - as on the PC version. The renderer then takes W x 900 as the game's base shape
+// (textures.c tex_scalable, output_scale.c). Off (the default) or a window not wider than 16:9: 1600, as on the Switch.
+// (Taller screens - 16:10, 4:3 - keep 16:9 with bars: the vertical FOV would cut the sides.)
+static uint32_t g_d3_w = 1600;
+static float g_d3_aspect = 16.0f / 9.0f;
+static int g_d3_wide_done;
+static void d3_wide_decide(void) {
+    if (g_d3_wide_done) return;
+    g_d3_wide_done = 1;
+    if (!g_settings.d3_wide) return;
+    extern SDL_Window *ui_window(void);
+    SDL_Window *w = ui_window();
+    int pw = 0, ph = 0;
+    if (w && g_settings.display_mode == DISPLAY_WINDOWED) SDL_GetWindowSizeInPixels(w, &pw, &ph);
+    if (pw <= 0 || ph <= 0) {  // (full screen: the display's mode)
+        SDL_DisplayID d = w ? SDL_GetDisplayForWindow(w) : SDL_GetPrimaryDisplay();
+        const SDL_DisplayMode *m = d ? SDL_GetDesktopDisplayMode(d) : NULL;
+        if (m) pw = m->w, ph = m->h;
+    }
+    const char *t = getenv("D3_WIDE_ASPECT");  // (tests: an aspect such as 2.37)
+    double a = t ? atof(t) : ph > 0 ? (double)pw / ph : 16.0 / 9.0;
+    if (a > 3.6) a = 3.6;
+    if (a < 16.0 / 9.0 + 0.01) { LOG("[wide] %dx%d: not wider than 16:9, the game stays 1600x900\n", pw, ph); return; }
+    g_d3_w = (uint32_t)lround(900.0 * a / 16.0) * 16;
+    g_d3_aspect = (float)g_d3_w / 900.0f;
+    LOG("[wide] %dx%d (aspect %.3f): the game draws %ux900 (%s)\n", pw, ph, a, g_d3_w, w ? "window" : "no window yet");
+}
+uint32_t d3_wide_width(void) { d3_wide_decide(); return g_d3_w; }
+uint32_t d3_wide_aspect_bits(void) { d3_wide_decide(); uint32_t u; memcpy(&u, &g_d3_aspect, 4); return u; }
+float d3_base_aspect(void) { return g_d3_aspect; }  // (the renderer: after the game's Init has asked)
+uint32_t d3_dev_width(void) { return g_d3_w; }
 
 // Interiors and dungeons use cameras that never load the patched overworld aspect (site 0). Count
 // site-0 loads per presented frame; frames without any are framed 16:9 (pillar/letterboxed).

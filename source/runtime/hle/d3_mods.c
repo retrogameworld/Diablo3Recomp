@@ -158,6 +158,49 @@ static const struct { uint32_t off, word, cheat; } k_sites[] = {
     {0x04ee18, 0x14000001, D3C_CRFARM}, {0x04ef28, 0x17ffffbd, D3C_CRFARM},
     {0x1bd07c, 1, D3C_KEEPSEASON}, {0x358a88, 1, D3C_KEEPSEASON},
 };
+// ---- more switches (d3_extras; ideas from NSD3Recomp, own code; game function names from the NSDiablo3Decomp index)
+static const struct { const char *label, *desc; int comfort; } k_extras[D3_EXTRA_COUNT] = {
+    {"No Achievement Pop-ups", "No banner when you earn an achievement. You still get the achievement and its reward.", 1},
+    {"No Torment-Only Drops Limit", "Items that normally drop only in Torment difficulties can drop in any difficulty.", 0},
+    {"Hide HUD", "Hides the skill bar, health and resource globes, minimap and quest panels during play, for screenshots "
+                 "or a clean screen. Menus still work.", 1},
+    {"Hide Target Health Bar", "No health bar at the top for the monster, elite or boss you are fighting.", 1},
+    {"Quiet Start", "The autosave notice at start goes away as soon as the game has loaded, without its "
+                    "10-second minimum.", 1},
+    {"No Target Glow On Monsters", "Monsters you target get no red glow under them (friendly characters keep theirs).", 1},
+    {"Darkening of Tristram Look", "The old-school pixel look of the Darkening of Tristram event, in every area. Only the "
+                                     "picture changes: you still run and turn as usual.", 1},
+    {"Pick Up Legendaries Automatically", "Legendary and set items are picked up by walking near them, like gold. "
+                                           "An item you drop yourself stays on the ground.", 1},
+    {"Permanent Nephalem Glory", "Every hero always has the Nephalem Glory buff (as if you had just picked up a glory "
+                                  "globe).", 0},
+    {"No Red Outline On Monsters", "The monster you target gets no red outline (other characters keep theirs).", 1},
+};
+int d3_mods_item_level(void) { return g_settings.d3_item_level >= 1 && g_settings.d3_item_level <= 70 ? g_settings.d3_item_level : 0; }
+const char *d3_extra_info(int i, const char **desc, int *comfort) {
+    if (i < 0 || i >= D3_EXTRA_COUNT) return "";
+    if (desc) *desc = k_extras[i].desc;
+    if (comfort) *comfort = k_extras[i].comfort;
+    return k_extras[i].label;
+}
+static const struct { uint32_t off, word, bit; } k_xsites[] = {
+    // ClientMessageReceiveGameMessage, SMSG_ACHIEVEMENT_AWARDED: the "no banner" flag test's b.ne -> b (every award
+    // takes the no-banner path; the award and reward come before it)
+    {0x2c3da0, 0x14000022, D3X_NO_ACHIEVE_POPUP},
+    // sPickItem_PreliminaryFilterOut: the torment-only test (cbnz bDisableTormentCheck -> b), as the game's own
+    // "disable torment check" path in greater rifts
+    {0x89373c, 0x14000006, D3X_NO_TORMENT_GATE},
+    // sShowGameUI: SetActive(show) for the HUD, minimap and both quest regions -> SetActive(FALSE)
+    {0x169e3c, 0x2a1f03e1, D3X_HIDE_HUD}, {0x169e58, 0x2a1f03e1, D3X_HIDE_HUD},
+    {0x169e74, 0x2a1f03e1, D3X_HIDE_HUD}, {0x169e90, 0x2a1f03e1, D3X_HIDE_HUD},
+    // UIGame::Update (inlined main-monster HP bar): its "show" flag cset -> 0
+    {0x3d447c, 0x2a1f03f8, D3X_HIDE_TARGET_BAR},
+    // OnStartupFlowUpdate: the autosave notice screen's 600-tick minimum -> 0 (it still waits for the data to load)
+    {0x335b28, 0x52800014, D3X_QUIET_START},  // (not opening the window at all left the title screen out: x4 test)
+    // RActorHighlight: hostile -> keep "no light" (-1), and the friendly light id without the cmp's flags
+    {0x310ec4, 0x350000a0, D3X_NO_TARGET_GLOW}, {0x310ecc, 0x52801120, D3X_NO_TARGET_GLOW},
+};
+enum { NXSITES = sizeof k_xsites / sizeof *k_xsites };
 // (GitHub #22) Experience / Gold multipliers and the stash size: the Mods tab's choices
 const int d3_mult_values[D3_MULT_COUNT] = {1, 2, 3, 5, 10, 25, 50, 100, 500, 1000, 5000, 10000};
 int d3_stash_choice(int i) { return i > 0 && i < D3_STASH_COUNT ? D3_STASH_BASE + 20 * i : 0; }
@@ -168,7 +211,7 @@ static _Atomic int g_init;
 static int g_season, g_loot, g_cr, g_xp = 1, g_gold = 1, g_mats = 1, g_stash;
 static uint32_t g_buffs, g_cheats;
 static float g_move = 1, g_atk = 1;
-static struct { uint64_t addr; uint32_t word; bool gamble; } g_words[NSITES];
+static struct { uint64_t addr; uint32_t word; bool gamble; } g_words[NSITES + NXSITES + 16];  // (+ the fixed sites below: 8 today)
 static int g_nwords;
 static void cr_load(void);
 static void init(void) {
@@ -198,6 +241,45 @@ static void init(void) {
                 g_words[g_nwords].addr = MAIN + k_sites[i].off, g_words[g_nwords].word = k_sites[i].word;
                 g_words[g_nwords++].gamble = k_sites[i].cheat == D3C_LEGCHANCE;
             }
+        for (int i = 0; i < NXSITES; i++)
+            if (g_settings.d3_extras & k_xsites[i].bit) {
+                g_words[g_nwords].addr = MAIN + k_xsites[i].off, g_words[g_nwords].word = k_xsites[i].word;
+                g_words[g_nwords++].gamble = false;
+            }
+        if (g_settings.d3_extras) LOG("[d3mods] more switches: %#x\n", g_settings.d3_extras);
+        if (g_settings.d3_wide) {  // Video > Aspect ratio Fill window (hle/widescreen.c): GFXNX64NVN::Init's size and aspect
+            static const uint32_t wide_sites[] = {0xe7858, 0xe786c};
+            for (int i = 0; i < 2; i++) {
+                g_words[g_nwords].addr = MAIN + wide_sites[i], g_words[g_nwords].word = 1;
+                g_words[g_nwords++].gamble = false;
+            }
+        }
+        if (d3_mods_item_level()) {  // Mods > Item Drop Level: LooteeInfo::InitializeFromACD (C variant) + the 61-63 rule off
+            static const uint32_t lv_sites[][2] = {{0x889bdc, 1}, {0x88d3d8, 0x14000003}, {0x895394, 0x14000005}};
+            for (int i = 0; i < 3; i++) {
+                g_words[g_nwords].addr = MAIN + lv_sites[i][0], g_words[g_nwords].word = lv_sites[i][1];
+                g_words[g_nwords++].gamble = false;
+            }
+            LOG("[d3mods] item drop level %d\n", d3_mods_item_level());
+        }
+        if (g_settings.d3_shadows) {  // Video > Sharper shadows (idea from NSD3Recomp): SubObjectGfxInit's shadow map
+            g_words[g_nwords].addr = MAIN + 0x158488, g_words[g_nwords].word = 0x52810014;  // 1024 -> 2048 (d3_gen_patch.py)
+            g_words[g_nwords++].gamble = false;
+            LOG("[d3mods] sharper shadows: 2048 shadow map\n");
+        }
+        // Graphics heap +128 MB (sSigmaMemoryInit's persistent heap, 372 -> 500 MB): room for the 2048 shadow map, and
+        // for the game's screen buffers at up to 3240x900 (Aspect ratio: Fill window; a 32:9 window failed to start
+        // with error 0x1 in SubObjectGfxInit without it).
+        if (g_settings.d3_shadows || g_settings.d3_wide) {
+            g_words[g_nwords].addr = MAIN + 0xa36c34, g_words[g_nwords].word = 0x52a3e813;  // (d3_gen_patch.py)
+            g_words[g_nwords++].gamble = false;
+            LOG("[d3mods] graphics heap 500 MB\n");
+        }
+        if (g_settings.d3_coopfx) {  // Video > Full effects in co-op (idea from NSD3Recomp): low-FX mode always reads off
+            g_words[g_nwords].addr = MAIN + 0x27be30, g_words[g_nwords].word = 0x52800000;  // (d3_gen_patch.py)
+            g_words[g_nwords++].gamble = false;
+            LOG("[d3mods] full effects in co-op\n");
+        }
         if (g_cheats & D3C_CHALLENGE) cr_load();
         if (g_season || g_buffs || g_cheats || g_loot || g_move != 1 || g_atk != 1 || g_xp != 1 || g_gold != 1 || g_mats != 1 || g_stash)
             LOG("[d3mods] season %d, buffs %#x, cheats %#x (%d code sites), legendary drops %d, speed x%.2f, attack x%.2f, "
@@ -439,14 +521,138 @@ static void buff_box_hidden(uint32_t sno, uint32_t index, uint32_t icon, uint32_
     LOG("[d3mods] buff bar: power %#x buff %u has no icon art (icon %#x, kind %u): no box\n", sno, index, icon, kind);
 }
 
+// ---- Video > Text size (Normal / Larger / Largest; settings d3_text_size 0..2, after a restart; own code, plan:
+// work\nsd3\graphics_design.md section 3, notes: work\nsd3\text_integration.md).
+// Every piece of the game's text asks FontDefinition::GetPointSizeData(font, size) (main+0x276a10) for its glyphs and
+// metrics: wanted = UIGetBaseResolutionScaleFrac() (screen height / 720 = 1.25 at the game's 900 lines) x (size + the
+// font's nSizeAdjustment +0x9c); it walks the font's point-size table (+0xc8, count +0xbc, 0x58 bytes each: resolution
+// flags +0x20, glyph table +0x30, point size +0x54) for entries of the screen's class (900 lines: 0x20) and returns the
+// exact size, else the next larger. Drawing, measuring, line height and the text-size cache all read the entry served,
+// so serving a larger entry makes the text larger everywhere at once; the boxes around it (UI coordinates) keep theirs.
+// The fonts come with pre-made glyph pages per point size: 720p (flags 2) and 900p (0x20) sets, some shared (0x22);
+// FontGroupDef::Read loads every set (its resolution mask is -1: main+0x2761d8, 0x2763cc), so the 720p sizes are in
+// memory too and fill the gaps (sans serif: 10 12 12.5 14 15 16 17.5 18 20 22 22.5 24 25 27.5 30 36 37.5 45). Here: the
+// game's own pick runs, then the loaded entry nearest (by ratio) to its size x 1.15 / 1.30 is served, never a smaller
+// one: crisp glyphs at their own size, steps of about 10-30% depending on the font's sizes. The shrink-to-fit step
+// (GetNextSmallestFontSize 0x276b30) needs no mirror: its only caller, FontGetNextSmallestFontSize (main+0x293600),
+// returns its input unchanged in this build, so UIText::ShrinkToFit never shrinks anything anyway.
+// Floating damage numbers and floating world text (FloatingDamageNumbersDraw 0xbb450, FloatingTextDraw 0xbb630) keep
+// their size (D3_TEXT_WORLD=1 scales them too). Test switches: D3_TEXT_SIZE=0..2 or a percent (100..200) over the
+// setting, D3_TEXT_LOG=1 (each font's point-size table once, then each new font + size asked: the game's pick and ours).
+enum { F_FONT_POINTSIZE = 0x276a10, F_FLOAT_NUMBERS = 0xbb450, F_FLOAT_TEXT = 0xbb630 };
+enum { FD_NUM_SIZES = 0xbc, FD_SIZES = 0xc8, FD_ADJUST = 0x9c, PS_STRIDE = 0x58, PS_FLAGS = 0x20, PS_CHARS = 0x30,
+       PS_SIZE = 0x54 };
+static __thread int t_world_text;  // (inside a floating-number / floating-text draw)
+static float text_factor(void) {   // (decided once: the game's text-size caches and laid-out windows keep the first answer)
+    static _Atomic int pct;
+    int p = atomic_load_explicit(&pct, memory_order_relaxed);
+    if (!p) {
+        static const int k_pct[] = {100, 115, 130};
+        int s = g_settings.d3_text_size;
+        p = k_pct[s < 0 ? 0 : s > 2 ? 2 : s];
+        const char *e = getenv("D3_TEXT_SIZE");
+        if (e && *e) {
+            int v = atoi(e);
+            p = v >= 0 && v <= 2 ? k_pct[v] : v < 100 ? 100 : v > 200 ? 200 : v;
+        }
+        atomic_store_explicit(&pct, p, memory_order_relaxed);
+        if (p != 100) LOG("[text] text size %d%% (fonts: the loaded point size nearest to the game's x %.2f)\n", p, p / 100.0);
+    }
+    return p / 100.0f;
+}
+static bool text_log_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("D3_TEXT_LOG") && atoi(getenv("D3_TEXT_LOG")) != 0;
+    return on;
+}
+static bool text_world_too(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("D3_TEXT_WORLD") && atoi(getenv("D3_TEXT_WORLD")) != 0;
+    return on;
+}
+static float ld_f32(uint64_t a) { uint32_t u = LD32(a); float f; memcpy(&f, &u, 4); return f; }
+// the loaded entry of the font whose size is nearest to served's x f (ratio either way), never a smaller one
+static uint64_t text_pick(uint64_t font, uint64_t served, float f) {
+    uint32_t n = LD32(font + FD_NUM_SIZES);
+    uint64_t tab = LD64(font + FD_SIZES);
+    float cur = ld_f32(served + PS_SIZE), want = cur * f;
+    if (!tab || n > 256 || !(cur > 0.0f)) return served;
+    uint64_t best = served;
+    float bestd = want / cur;  // (>= 1: how far off, as a ratio)
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t e = tab + (uint64_t)i * PS_STRIDE;
+        if (!LD32(e + PS_FLAGS) || !LD64(e + PS_CHARS)) continue;  // (a set that wasn't loaded: no glyphs)
+        float p = ld_f32(e + PS_SIZE);
+        if (!(p > cur + 0.001f)) continue;
+        float d = p > want ? p / want : want / p;
+        if (d <= bestd) best = e, bestd = d;  // (a tie: the larger)
+    }
+    return best;
+}
+static void text_log(uint64_t font, int32_t size, uint64_t served, uint64_t ours, uint64_t lr) {
+    static atomic_flag busy = ATOMIC_FLAG_INIT;
+    static uint64_t fonts[64], seen[512];
+    static int nfonts, nseen;
+    while (atomic_flag_test_and_set(&busy)) {}
+    int i;
+    for (i = 0; i < nfonts && fonts[i] != font; i++) {}
+    if (i == nfonts && nfonts < 64) {
+        fonts[nfonts++] = font;
+        uint32_t n = LD32(font + FD_NUM_SIZES);
+        uint64_t tab = LD64(font + FD_SIZES);
+        char line[1024];
+        int len = snprintf(line, sizeof line, "[text] font sno %#x (def %llx): size adjust %d, %u point sizes:", LD32(font),
+                           (unsigned long long)font, (int32_t)LD32(font + FD_ADJUST), n);
+        for (uint32_t k = 0; tab && k < n && k < 64 && len < (int)sizeof line - 32; k++) {
+            uint64_t e = tab + (uint64_t)k * PS_STRIDE;
+            len += snprintf(line + len, sizeof line - len, " %.2f/%#x%s", ld_f32(e + PS_SIZE), LD32(e + PS_FLAGS),
+                            LD64(e + PS_CHARS) ? "" : "(not loaded)");
+        }
+        LOG("%s\n", line);
+    }
+    uint64_t key = (uint64_t)(uint32_t)LD32(font) << 32 | (uint32_t)size << 1 | (t_world_text ? 1 : 0);
+    for (i = 0; i < nseen && seen[i] != key; i++) {}
+    if (i == nseen && nseen < 512) {
+        seen[nseen++] = key;
+        float g = served ? ld_f32(served + PS_SIZE) : 0.0f, o = ours ? ld_f32(ours + PS_SIZE) : 0.0f;
+        LOG("[text] font sno %#x size %d%s: game's %.2f, served %.2f (x %.2f) (asked from main+%#llx)\n", LD32(font), size,
+            t_world_text ? " (world text, kept)" : "", g, o, g > 0.0f ? o / g : 0.0, (unsigned long long)(lr - MAIN));
+    }
+    atomic_flag_clear(&busy);
+}
+
 // A whole function answered here: returns 1 = handled (the game function returns at once with x0 / s0 as set).
+static bool retro_look(void) {  // (Mods > Comfort > Darkening of Tristram Look; D3_RETRO_LOOK=1 for tests)
+    static int on = -1;
+    if (on < 0) on = getenv("D3_RETRO_LOOK") != NULL || (g_settings.d3_extras & D3X_RETRO_LOOK);
+    return on;
+}
 int d3_mods_fn(Cpu *c, uint64_t addr) {
     if (t_pass == addr) { t_pass = 0; return 0; }  // (call_orig: the game's own function)
     init();
     if (g_test_thread && kernel_current_thread_id() == g_test_thread) rift_close_test(c);
     if (g_tour_thread && kernel_current_thread_id() == g_tour_thread) tour_step(c, addr);
     switch (addr) {
+    case MAIN + 0x389d40: {  // Console::RingWrapper::UpdateInput(ring, controller, ...): Controls > Mouse, pointing at a
+        extern int d3_mouse_ring(Cpu *c);  // slot picks it (hle/d3_mouse.c; then the game's own, arguments as they were)
+        return d3_mouse_ring(c);
+    }
+    // Mods > Darkening of Tristram Look (idea from NSD3Recomp, own code): the retro picture and grey lights of the
+    // anniversary event in every area, gameplay untouched (not CWorldIsRetro itself: that also forces walking etc.)
+    case MAIN + 0x122330:  // sFXPassEnabled(effect): effect 2 = the retro pass
+        if (!retro_look() || (uint32_t)c->x[0] != 2) return 0;
+        c->x[0] = 1;
+        return 1;
+    case MAIN + 0xda650:  // CWorldIsRetroForLighting()
+        if (!retro_look()) return 0;
+        c->x[0] = 1;
+        return 1;
     case MAIN + F_MOVESPEED:  // d3hack MoveSpeed: float CPlayerGetMoveSpeedForStickInput(ACD *, Player *, SNO, float)
+        {   // (Controls > Mouse, right button held: player 1 turns and attacks toward the pointer without walking -
+            // hle/d3_mouse.c)
+            extern int d3_mouse_hold_still(uint64_t player);
+            if (d3_mouse_hold_still(c->x[1])) { s_set(c, 0, 0.0f); return 1; }
+        }
         if (g_move == 1) return 0;
         call_orig(c, addr);
         if (getenv("D3_MODS_LOG")) { static int n; if (n++ < 8) LOG("[d3mods] move speed %.3f -> x%.2f\n", s_get(c, 0), g_move); }
@@ -555,10 +761,78 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
     case 0x70004f9820ull:  // "is this ground item picked up by walking over it" (item ACD) -> 1. The instruction variants
         // at 0x4f99dc / 0x4f99ec only reached the end of it: gear and gems left earlier, at their item type's own "auto
         // pickup" flag (main+0x4f9944), so nothing but gold and materials was picked up (GitHub #15)
-        if (!cheat(D3C_AUTOPICKUP)) return 0;
+        if (!cheat(D3C_AUTOPICKUP)) {
+            // Mods > Pick Up Legendaries Automatically (idea from NSD3Recomp, own code): the game's answer, or yes for a
+            // legendary / set item (ItemIsLegendary 0x4f48e0, ItemIsSetItem 0x4f53b0) that has no "no auto pickup"
+            // attribute (0xfffff071: set by ACDInventoryDrop on an item the player drops)
+            if (!(g_settings.d3_extras & D3X_LEG_PICKUP)) return 0;
+            uint64_t acd = c->x[0];
+            call_orig(c, addr);
+            if (c->x[0] & 1) return 1;
+            Cpu saved = *c;
+            uint32_t yes = 0, gbid = LD32(acd + 0x3c);
+            if (LD32(acd + 0x38) == 2 && gbid != 0xffffffffu &&
+                ((gcall3(c, 0x4f48e0, gbid, 0, 0) & 1) || (gcall3(c, 0x4f53b0, gbid, 0, 0) & 1)) &&
+                (uint32_t)gcall3(c, 0x46fb20, acd, 0xfffff071u, 0) == 0)
+                yes = 1;
+            *c = saved;
+            c->x[0] = yes;
+            return 1;
+        }
         if (getenv("D3_MODS_LOG")) { static int n; if (n++ < 20) LOG("[d3mods] auto pickup: item %#x\n", LD32(c->x[0] + 0x3c)); }
         c->x[0] = 1;
         return 1;
+    case 0x7000487070ull: {  // ACDCanBeHighlighted(ACD *): Mods > No Red Outline On Monsters (idea from NSD3Recomp):
+        // no outline on what is hostile to the local player (ACDIsHostile 0x478960; the actor is still drawn)
+        if (!(g_settings.d3_extras & D3X_NO_OUTLINE)) return 0;
+        uint64_t acd = c->x[0];
+        call_orig(c, addr);
+        if (!(c->x[0] & 1)) return 1;
+        Cpu saved = *c;
+        uint32_t id = (uint32_t)gcall3(c, 0xb88b0, 0, 0, 0);  // LocalPlayerACDGet
+        bool hostile = false;
+        if (id != 0xffffffffu) {
+            uint64_t pl = gcall3(c, F_ACDGET, id, 0, 0);
+            hostile = pl && pl != acd && (gcall3(c, 0x478960, pl, acd, 0) & 1);
+        }
+        *c = saved;
+        c->x[0] = hostile ? 0 : 1;
+        return 1;
+    }
+    case 0x70007ee280ull: {  // SPlayersUpdate() (server, about once a second): Mods > Permanent Nephalem Glory (idea from
+        // NSD3Recomp, own code): each hero gets the glory buff, refreshed while it has it - as the game's glory globe
+        // pickup does (GlobalSNOGet 0x634, BuffFindOnACD, PowerStartDataInit / PowerStartEx, BuffRefreshDuration)
+        if (!(g_settings.d3_extras & D3X_GLORY)) return 0;
+        call_orig(c, addr);
+        Cpu saved = *c;
+        if (!(gcall3(c, F_STARTUP, 0, 0, 0) & 1)) {
+            uint32_t sno = (uint32_t)gcall3(c, 0x4e5f50, 0x634, 0, 0);
+            static uint32_t data[24];  // (PowerStartData, 0x60 bytes)
+            uint64_t pl = sno != 0xffffffffu ? gcall3(c, F_PLFIRST, 0, 0, 0) : 0;
+            for (int n = 0; pl && n < 16; n++, pl = gcall3(c, F_PLNEXT, pl, 0, 0)) {
+                uint32_t id = LD32(pl + 4);
+                if (id == 0xffffffffu) continue;
+                uint64_t acd = gcall3(c, F_ACDGET, id, 0, 0);
+                if (!acd) continue;
+                uint32_t buff = (uint32_t)gcall3(c, 0x98ff60, sno, acd, 0xffffffffu);
+                static unsigned refreshes, starts;
+                if (buff != 0xffffffffu) {
+                    gcall3(c, 0x98e290, buff, 0, 0);
+                    if (!(++refreshes % 60)) LOG("[d3mods] Nephalem Glory: %u refreshes, %u starts\n", refreshes, starts);
+                    continue;
+                }
+                starts++;
+                gcall3(c, 0x9a44a0, (uint64_t)(uintptr_t)data, 0, 0);
+                data[0] = data[1] = id, data[2] = sno;
+                c->x[3] = 0;
+                gcall3(c, 0x9a4500, (uint64_t)(uintptr_t)data, 0xffffffffu, 0);
+                static int nlog;
+                if (nlog++ < 4) LOG("[d3mods] Nephalem Glory started on hero %#x\n", id);
+            }
+        }
+        *c = saved;
+        return 1;
+    }
     case 0x7000181060ull:  // Game Settings' "is this difficulty locked" (difficulty, player) -> 0: the menu let Torment
         if (!cheat(D3C_DIFFICULTY)) return 0;  // VII-XVI stay "locked until your hero is level 70" (GitHub #15)
         c->x[0] = 0;
@@ -838,6 +1112,26 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
         gcall3(c, F_STR_ASSIGN, out, (uint64_t)(uintptr_t)text, 0);
         return 1;
     }
+    case MAIN + F_FONT_POINTSIZE: {  // Video > Text size: FontPointSizeData *FontDefinition::GetPointSizeData(this, int size)
+        float f = text_factor();
+        bool log = text_log_on();
+        if (f == 1.0f && !log) return 0;  // (Normal: the game's own function, untouched)
+        uint64_t font = c->x[0], lr = c->x[30];
+        int32_t size = (int32_t)c->x[1];
+        call_orig(c, addr);
+        uint64_t served = c->x[0], ours = served;
+        if (served && f != 1.0f && !t_world_text) ours = text_pick(font, served, f);
+        if (log) text_log(font, size, served, ours, lr);
+        c->x[0] = ours;
+        return 1;
+    }
+    case MAIN + F_FLOAT_NUMBERS:  // (Text size: FloatingDamageNumbersDraw / FloatingTextDraw keep the game's sizes)
+    case MAIN + F_FLOAT_TEXT:
+        if (text_factor() == 1.0f || text_world_too()) return 0;
+        t_world_text++;
+        call_orig(c, addr);
+        t_world_text--;
+        return 1;
     }
     return 0;
 }

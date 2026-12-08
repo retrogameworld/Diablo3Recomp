@@ -225,7 +225,10 @@ static bool tex_scalable(const NvnTexture *t) {
     if (off) return false;
     if (t->target != 1 || t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     float a = (float)t->width / (float)t->height;
-    if (!(a > 1.74f && a < 1.81f)) return false;  // 16:9 (1920x1080 and its fractions, 704x396, 60x33...)
+    // 16:9 (1920x1080 and its fractions, 704x396, 60x33...), or Diablo III's wide base shape (W x 900, hle/widescreen.c)
+    extern float d3_base_aspect(void);
+    float ba = game_is_d3() ? d3_base_aspect() : 16.0f / 9.0f;
+    if (!(a > 1.74f && a < 1.81f) && !(ba > 1.8f && fabsf(a / ba - 1.0f) < 0.02f)) return false;
     return !tex_guest_sized_ao(t);
 }
 
@@ -1522,6 +1525,25 @@ VkSampler vk_sampler(NvnSamplerDesc *d) {
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     si.mipLodBias = d->lod_bias;
     if (d->max_aniso > 1) { si.anisotropyEnable = VK_TRUE; si.maxAnisotropy = fminf(d->max_aniso, 16); }
+    // Video > Anisotropic filtering (Diablo III; idea from NSD3Recomp): ground and walls seen at a slant stay sharp. Only
+    // mipmapped samplers (the world's textures), never depth-compare ones (shadows) or unmipmapped ones (the interface,
+    // render targets). Samplers are made once, so it applies after a restart.
+    if (game_is_d3() && g_vk.aniso && g_settings.aniso > 1 && mf > 1 && !d->compare_mode &&
+        (float)g_settings.aniso > (si.anisotropyEnable ? si.maxAnisotropy : 1)) {
+        si.anisotropyEnable = VK_TRUE;
+        si.maxAnisotropy = (float)(g_settings.aniso > 16 ? 16 : g_settings.aniso);
+        static int logged;
+        if (!logged++) LOG("[sampler] anisotropic filtering %dx on the world's (mipmapped) samplers\n", g_settings.aniso);
+    }
+    // Video > Texture detail (Diablo III; idea from NSD3Recomp, own code): the world's textures use a sharper mip level
+    // (LOD bias -0.5 / -1), the same samplers as above. Applies after a restart.
+    if (game_is_d3() && g_settings.d3_texdetail > 0 && mf > 1 && !d->compare_mode) {
+        si.mipLodBias -= g_settings.d3_texdetail >= 2 ? 1.0f : 0.5f;
+        float lim = g_vk.props.limits.maxSamplerLodBias;
+        if (si.mipLodBias < -lim) si.mipLodBias = -lim;
+        static int logged;
+        if (!logged++) LOG("[sampler] texture detail %d: LOD bias %.1f on the world's samplers\n", g_settings.d3_texdetail, si.mipLodBias);
+    }
     static float lodmin = -1;
     if (lodmin < 0) lodmin = getenv("LARECOMP_LOD_MIN") ? (float)atof(getenv("LARECOMP_LOD_MIN")) : 0;
     if (lodmin > 0 && mf > 1) si.minLod = fmaxf(si.minLod, lodmin);

@@ -110,7 +110,8 @@ void d3_mon_regrid(uint64_t lost_ns) {
 void d3_mon_frame(uint64_t frame, int u, int k, int restart, int nudge) {
     if (!mon_on()) return;
     static int ctrl = -1;
-    if (ctrl < 0) ctrl = getenv("D3_NO_PHASE_CTRL") == NULL;
+    extern bool d3_actor_time_on(void);  // (d3_clock.c: with it, only measuring - a poke would be a half-tick jump)
+    if (ctrl < 0) ctrl = getenv("D3_NO_PHASE_CTRL") == NULL && (!d3_actor_time_on() || getenv("D3_PHASE_CTRL"));
     static uint32_t n, uh[26], two, restarts, nudges, moves, cn, settle;
     static int moved_sum;
 

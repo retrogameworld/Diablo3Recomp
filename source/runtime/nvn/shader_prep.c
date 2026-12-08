@@ -469,10 +469,11 @@ static bool code_on(void) {
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("LARECOMP_SHADER_CODE");
-        v = e && *e ? atoi(e) != 0 : game_is_d3();
+        v = shader_cold() ? 0 : e && *e ? atoi(e) != 0 : game_is_d3();
     }
     return v;
 }
+bool shader_code_on(void) { return code_on(); }
 
 static pthread_mutex_t code_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t *code_set;  // hashes kept (on disk or written by this process); open addressing, 0 = empty
@@ -538,6 +539,7 @@ void shader_code_keep(const struct NvnShaderStage *s) {
 
 // A record's shader from cache/shader_code (NULL: not there, or not this shader any more)
 static uint8_t *code_read(uint64_t h, ShaderBlob *b) {
+    if (!code_on()) return NULL;
     char path[96];
     snprintf(path, sizeof path, CODE_DIR "/%016llx.bin", (unsigned long long)h);
     FILE *f = fopen(path, "rb");
@@ -552,6 +554,21 @@ static uint8_t *code_read(uint64_t h, ShaderBlob *b) {
     }
     fclose(f);
     return d;
+}
+uint8_t *shader_code_read(uint64_t hash, ShaderBlob *b) { return code_read(hash, b); }
+
+// ------------------------------------------------------------------ the cold-player switch (shader_prep.h)
+int shader_cold(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("LARECOMP_SHADER_COLD");
+        int c = e && *e ? atoi(e) : 0;
+        c = c < 0 ? 0 : c > 2 ? 2 : c;
+        if (c) LOG("[shader] cold player (LARECOMP_SHADER_COLD=%d): no shader caches loaded or written%s\n", c,
+                   c == 2 ? ", every pipeline new to the driver's cache" : "");
+        v = c;
+    }
+    return v;
 }
 
 // ------------------------------------------------------------------ cache tags
@@ -598,8 +615,30 @@ void shader_cache_tag_write(const char *tag_path, const char *tag) { shader_cach
 static const char shipped_list[] =
 #include "shader_variants.inc"
     ;
+static const char shipped_list_d3[] =  // (Diablo III's own: Link's Awakening's list finds nothing there)
+#include "shader_variants_d3.inc"
+    ;
 
-const char *shader_prep_shipped_list(void) { return shipped_list; }
+const char *shader_prep_shipped_list(void) { return game_is_d3() ? shipped_list_d3 : shipped_list; }
+
+char *shader_prep_list_text(void) {
+    const char *path = getenv("LARECOMP_SHADER_LIST");
+    if (!path || !*path) return strdup(shader_prep_shipped_list());
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *list = calloc(1, (size_t)(n > 0 ? n : 0) + 1);
+    if (list && n > 0 && fread(list, 1, (size_t)n, f) != (size_t)n) list[0] = 0;
+    fclose(f);
+    return list;
+}
+
+static pthread_mutex_t prep_one = PTHREAD_MUTEX_INITIALIZER;  // (one run at a time: the index, the translator)
+void shader_prep_lock(void) { pthread_mutex_lock(&prep_one); }
+void shader_prep_unlock(void) { pthread_mutex_unlock(&prep_one); }
+__thread int shader_prep_origin;
 
 // The game files' shaders as one id (order-independent): another game version has another
 static uint64_t idx_game_id(void) {
@@ -617,28 +656,20 @@ static double ms_now(void) {
 
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel) {
-    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;  // (one run at a time: the index, the translator)
-    pthread_mutex_lock(&one);
+    shader_prep_lock();
+    int origin = shader_prep_origin;
+    shader_prep_origin = 1;  // (the measurement lines: start-up preparation)
     bool ok = prep_run_locked(romfs, progress, cancel);
-    pthread_mutex_unlock(&one);
+    shader_prep_origin = origin;
+    shader_prep_unlock();
     return ok;
 }
 
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel) {
     double t0 = ms_now();
-    char *list = NULL;
-    if (getenv("LARECOMP_SHADER_LIST")) {
-        FILE *f = fopen(getenv("LARECOMP_SHADER_LIST"), "rb");
-        if (f) {
-            fseek(f, 0, SEEK_END);
-            long n = ftell(f);
-            fseek(f, 0, SEEK_SET);
-            list = calloc(1, (size_t)(n > 0 ? n : 0) + 1);
-            if (n > 0 && fread(list, 1, (size_t)n, f) != (size_t)n) list[0] = 0;
-            fclose(f);
-        }
-    } else list = strdup(shipped_list);
-    if (!list || !*list) { free(list); LOG("[shader] preparation: no variant list\n"); return false; }
+    char *list = shader_prep_list_text();
+    // (an empty list - Diablo III's before it has one - still prepares the player's own list below)
+    if (!list || (!*list && !shader_seen_on())) { free(list); LOG("[shader] preparation: no variant list\n"); return false; }
     if (!renderer_prepare_begin()) { free(list); LOG("[shader] preparation: no GPU device yet\n"); return false; }
     uint64_t seen_game;
     char *seen = shader_seen_read(&seen_game);  // (the player's own list: after the shipped one)
@@ -692,7 +723,10 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         if (!dv && code_on()) dv = code_read(r.vs, &bv);  // (the player's own copies: shader_code_keep)
         if (!df && r.kind == 'G' && code_on()) df = code_read(r.fs, &bf);
         if (!dv || (r.kind == 'G' && !df)) missing++;
-        else if (renderer_prepare(&r, &bv, &bf)) *(own ? &prepared_seen : &prepared) += 1;
+        else if (renderer_prepare(&r, &bv, &bf)) {
+            *(own ? &prepared_seen : &prepared) += 1;
+            shader_early_prepared(&r);  // (the early builds skip it)
+        }
         else failed++;
         free(dv);
         free(df);
@@ -719,5 +753,6 @@ void shader_prep_boot(const char *romfs) {
     // first time, then everything this player's game has drawn before, so a level loads with no compile stall)
     const char *e = getenv("LARECOMP_SHADER_PREP");
     if (e && *e ? !atoi(e) : !game_is_d3()) return;
+    if (shader_cold()) { LOG("[shader] preparation skipped (cold player)\n"); return; }
     shader_prep_run(romfs, NULL, NULL);
 }

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -129,6 +130,57 @@ uint64_t romfs_dir_bytes(const char *dir) {
     return n;
 }
 
+static char *g_extra_rel, *g_extra_host;
+void romfs_set_extra(const char *rel_dir, const char *host_dir) {
+    free(g_extra_rel), free(g_extra_host);
+    g_extra_rel = rel_dir && host_dir ? strdup(rel_dir) : NULL;
+    g_extra_host = rel_dir && host_dir ? strdup(host_dir) : NULL;
+}
+
+// (romfs_set_extra) the extra folder's *.cpk under root/rel; returns how many were added
+static int graft_extra(Dir *root) {
+    if (!g_extra_rel || !g_extra_host) return 0;
+    Dir *cur = root;
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", g_extra_rel);
+    for (char *tok = strtok(buf, "/"); tok; tok = strtok(NULL, "/")) {
+        Dir *c = NULL;
+        for (int i = 0; i < cur->ndirs; i++) if (!strcmp(cur->dirs[i]->name, tok)) c = cur->dirs[i];
+        if (!c) {
+            c = calloc(1, sizeof *c);
+            c->name = strdup(tok), c->path = strdup(g_extra_host), c->parent = cur;
+            cur->dirs = realloc(cur->dirs, sizeof *cur->dirs * (cur->ndirs + 1));
+            cur->dirs[cur->ndirs++] = c;
+            qsort(cur->dirs, cur->ndirs, sizeof *cur->dirs, by_name_dir);
+        }
+        cur = c;
+    }
+    DIR *d = opendir(g_extra_host);
+    if (!d) return 0;
+    int added = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t nl = strlen(e->d_name);
+        if (e->d_name[0] == '.' || nl < 5 || strcasecmp(e->d_name + nl - 4, ".cpk")) continue;
+        bool have = false;
+        for (int i = 0; i < cur->nfiles; i++) if (!strcmp(cur->files[i]->name, e->d_name)) have = true;
+        if (have) continue;
+        size_t n = strlen(g_extra_host) + nl + 2;
+        char *p = malloc(n);
+        snprintf(p, n, "%s/%s", g_extra_host, e->d_name);
+        struct stat st;
+        if (stat(p, &st) != 0 || !S_ISREG(st.st_mode) || !st.st_size) { free(p); continue; }
+        File *f = calloc(1, sizeof *f);
+        f->name = strdup(e->d_name), f->path = p, f->size = (uint64_t)st.st_size, f->parent = cur;
+        cur->files = realloc(cur->files, sizeof *cur->files * (cur->nfiles + 1));
+        cur->files[cur->nfiles++] = f;
+        added++;
+    }
+    closedir(d);
+    if (cur->nfiles) qsort(cur->files, cur->nfiles, sizeof *cur->files, by_name_file);
+    return added;
+}
+
 bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size) {
     #define FAIL(...) do { if (why) snprintf(why, why_size, __VA_ARGS__); goto fail; } while (0)
     bool ok = false;
@@ -138,6 +190,7 @@ bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size)
     memset(out, 0, sizeof *out);
     Dir *root = scan(dir, "", NULL, 0);
     if (!root) FAIL("can't read %s", dir);
+    graft_extra(root);
     // table order: root, then each directory's subdirectories as flatten() lists them; files likewise
     if (l.nd == l.cd) l.dirs = realloc(l.dirs, sizeof *l.dirs * (l.cd = 64));
     l.dirs[l.nd++] = root;

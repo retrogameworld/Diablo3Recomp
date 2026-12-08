@@ -114,6 +114,7 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
 // No spirv-opt by default: it rewrote the depth pre-pass and colour-pass vertex shaders differently enough that
 // their depths stopped matching (EQUAL test: black holes in foliage), and it was most of the compile time; the
 // driver optimises anyway. LARECOMP_VK_OPT=1 turns it back on (experiments).
+__thread unsigned vk_spirv_cache_hits;
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
     uint64_t h = src_hash(src, stage);
     {   // (debug) LARECOMP_DUMP_GLSL=<folder>: each translated shader's GLSL, named by its name and source hash
@@ -128,9 +129,10 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
         }
     }
     static int nocache = -1;
-    if (nocache < 0) nocache = getenv("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
+    extern int shader_cold(void);  // (shader_prep.h: the cold player ignores this cache too)
+    if (nocache < 0) nocache = getenv("LARECOMP_VK_NO_SPIRV_CACHE") != NULL || shader_cold();
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
-    if (out) return out;
+    if (out) { vk_spirv_cache_hits++; return out; }
     static __thread shaderc_compiler_t comp;
     if (!comp) comp = shaderc_compiler_initialize();
     shaderc_compile_options_t o = shaderc_compile_options_initialize();

@@ -722,6 +722,14 @@ CMD_ARGS(CmdResetQueryPool, VkQueryPool pool; uint32_t first, n;)
 static void CmdResetQueryPool_run(const void *p) { const CmdResetQueryPoolArgs *a = p; vkCmdResetQueryPool(a->cb, a->pool, a->first, a->n); }
 void rec_CmdResetQueryPool(VkCommandBuffer cb, VkQueryPool pool, uint32_t first, uint32_t n) { CMD_QUEUE(CmdResetQueryPool, cb, pool, first, n); }
 
+CMD_ARGS(CmdBeginQuery, VkQueryPool pool; uint32_t query; VkQueryControlFlags flags;)
+static void CmdBeginQuery_run(const void *p) { const CmdBeginQueryArgs *a = p; vkCmdBeginQuery(a->cb, a->pool, a->query, a->flags); }
+void rec_CmdBeginQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t query, VkQueryControlFlags flags) { CMD_QUEUE(CmdBeginQuery, cb, pool, query, flags); }
+
+CMD_ARGS(CmdEndQuery, VkQueryPool pool; uint32_t query;)
+static void CmdEndQuery_run(const void *p) { const CmdEndQueryArgs *a = p; vkCmdEndQuery(a->cb, a->pool, a->query); }
+void rec_CmdEndQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t query) { CMD_QUEUE(CmdEndQuery, cb, pool, query); }
+
 CMD_ARGS(CmdWriteTimestamp2, VkPipelineStageFlags2 stage; VkQueryPool pool; uint32_t query;)
 static void CmdWriteTimestamp2_run(const void *p) { const CmdWriteTimestamp2Args *a = p; vkCmdWriteTimestamp2(a->cb, a->stage, a->pool, a->query); }
 void rec_CmdWriteTimestamp2(VkCommandBuffer cb, VkPipelineStageFlags2 stage, VkQueryPool pool, uint32_t query) {
@@ -756,6 +764,8 @@ static void CmdBindPipeline_run(const void *p) {
             pipe = pipe_resolve(a->obj, true);
             ADD(r_pipe_waits, 1);
             ADD(r_pipe_wait_ns, NOW() - t0);
+            extern void shader_times_wait(int pipeline, uint64_t ns);  // (shader_prep.h: LARECOMP_SHADER_TIMES)
+            shader_times_wait(1, NOW() - t0);
         }
     }
     if (a->bp == VK_PIPELINE_BIND_POINT_GRAPHICS) unbound = !pipe;

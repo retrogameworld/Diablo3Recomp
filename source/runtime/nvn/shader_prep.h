@@ -17,7 +17,9 @@
 // invalidates them when the translator changes.
 //
 // LARECOMP_RECORD_KEYS=<file> (dev): every program / pipeline / compute variant the game builds is appended to <file>
-// (one line each, deduplicated), e.g. during a shader tour (LARECOMP_SHADER_TOUR, runtime/ui/shader_tour.mm).
+// (one line each, deduplicated), e.g. during a shader tour (LARECOMP_SHADER_TOUR, runtime/ui/shader_tour.mm). Diablo
+// III ships its own list, runtime/nvn/shader_variants_d3.txt (same format), made the same way from hidden test tours;
+// LARECOMP_SHADER_LIST=<file> tries a list without a rebuild.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -108,8 +110,10 @@ typedef struct {
 } ShaderBlob;
 
 // Backend (runtime/nvn/renderer.m, runtime/nvn/vulkan/exec.c): build what the record describes through the draw
-// path's own code and keep it for the game. Called on one thread, while no game runs; builds may finish later
-// (renderer_prepare_pending). false: not built (the backend can't, or the translation failed).
+// path's own code and keep it for the game. Called one at a time (shader_prep_lock): by the start-up preparation
+// before the game runs, and (Diablo III; on Metal only with LARECOMP_SHADER_EARLY=1) by the early builds while it
+// runs - the objects go into the prepared tables, which the draw path reads under their lock. Builds may finish
+// later (renderer_prepare_pending). false: not built (the backend can't, or the translation failed).
 bool renderer_prepare_begin(void);
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vs, const ShaderBlob *fs);
 int renderer_prepare_pending(void);
@@ -123,6 +127,52 @@ void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cac
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 // (LARECOMP_SHADER_PREP=1, tests) the same at game start, before the game's first frame: runtime/nvn/objects.c
 void shader_prep_boot(const char *romfs);
+
+// The variant list preparation uses (malloc'd text): LARECOMP_SHADER_LIST=<file> if set, else the shipped one
+// (Diablo III: runtime/nvn/shader_variants_d3.txt, other games: runtime/nvn/shader_variants.txt). NULL: none.
+char *shader_prep_list_text(void);
+// (shader_early.c) one preparation at a time: shader_prep_run and the early builds below
+void shader_prep_lock(void);
+void shader_prep_unlock(void);
+// A record's code from cache/shader_code (NULL: not there, or LARECOMP_SHADER_CODE off); the caller frees it
+uint8_t *shader_code_read(uint64_t hash, ShaderBlob *b);
+bool shader_code_on(void);
+
+// ---- the "cold player" switch (measurements): LARECOMP_SHADER_COLD=1 ignores every shader cache of this machine
+// without deleting or writing any: no shader_seen.txt, no cache/shader_code, no start-up preparation, no SPIR-V cache,
+// no cache/vk_pipelines.bin (neither loaded nor saved). =2 also makes every pipeline new to the GPU driver's own
+// cache (Vulkan: a per-run specialization constant no shader reads). The shipped list and the early builds below
+// still work (from the code the game hands over in this run).
+int shader_cold(void);  // 0 off, 1, 2
+
+// ---- builds at program creation (Diablo III; runtime/nvn/shader_early.c)
+// Diablo III makes one NVN program per shader stage when a shader definition loads (mostly behind loading screens),
+// long before the first draw. objects.c set_shaders hands each stage here: its code (up to the end of its constants)
+// is copied on the game thread - nothing else happens there - and a low-priority worker hashes the copy. A shader
+// some variant record wants (the shipped list + the player's own shader_seen.txt) is kept (cache/shader_code too), and
+// each record whose shaders are all there now is built through renderer_prepare, so the first draw finds the program
+// and the pipeline ready (or still building: it waits as before, exec.c wait_program). Records the start-up
+// preparation built already are skipped. LARECOMP_SHADER_EARLY=0: off (as before; on Metal off unless =1).
+void shader_early_stage(const struct NvnShaderStage *s);
+void shader_early_prepared(const ShaderRec *r);  // (shader_prep.c) a record the start-up preparation built
+// (renderer_prepare) who is preparing, for the measurement lines: 0 a draw, 1 start-up preparation, 2 early build
+extern __thread int shader_prep_origin;
+
+// ---- shader stutter measurements: LARECOMP_SHADER_TIMES=1 (off by default) logs "[stutter]" lines:
+//   - per frame in which the game created shaders: how many, their bytes, the game thread's copy time;
+//   - per program the first draw needs: where it came from (start-up / early / built now) and how long before the
+//     draw its shaders were created;
+//   - per program built: translate / SPIR-V (how many from the SPIR-V cache) / module ms; per pipeline: create ms
+//     and whether the driver's cache had it;
+//   - per frame in which the render thread waited for a program or a pipeline still building: how long.
+// =2 also logs every shader stage the game creates (hash, bytes). At most 20000 lines.
+int shader_times_on(void);
+void shader_times_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+const char *shader_origin_name(int origin);
+void shader_times_wait(int pipeline, uint64_t ns);  // the render thread waited ns for a program (0) / pipeline (1)
+void shader_times_frame(void);                      // (slowframe.c, every present) the frame's lines
+// (times on) when the game created the shader with this hash: ns (plat_now_ns) and frame; false: not seen
+bool shader_times_created(uint64_t hash, uint64_t *ns, uint64_t *frame);
 
 // ---- the shader caches' tag (Metal binary archive, Vulkan pipeline cache): this build, the translator, the prepared
 // objects' format and the GPU / driver; a cache with another tag is discarded (rebuilt as the game runs)

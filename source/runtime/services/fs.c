@@ -115,8 +115,65 @@ static void base_close(void) {
     g_base_open = false;
 }
 
+// PS4 textures (PC Settings > Video > PS4 textures; made by tools/textures/d3_ps4_textures.py from the player's own PS4
+// copy): PS4Textures_*.cpk in <game folder>/ps4textures (D3_PS4TEX_DIR for tests). With the setting on they are put
+// into the RomFS image as Update2/CPKs/..., which the game opens as hotfix archives over its own; a texture they don't
+// hold stays the Switch's. Returns how many archives the folder has (out: the folder).
+#include "../settings.h"
+int fs_ps4tex_count(char *out, size_t n) {
+    char dir[1100];
+    const char *e = getenv("D3_PS4TEX_DIR");
+    if (e && *e) snprintf(dir, sizeof dir, "%s", e);
+    else {
+        size_t dl = g_romfs_dir ? strlen(g_romfs_dir) : 0;
+        if (dl > 6 && !strcmp(g_romfs_dir + dl - 6, "/romfs")) snprintf(dir, sizeof dir, "%.*s/ps4textures", (int)(dl - 6), g_romfs_dir);
+        else snprintf(dir, sizeof dir, "ps4textures");
+    }
+    if (out) snprintf(out, n, "%s", dir);
+    int count = 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        size_t nl = strlen(de->d_name);
+        if (nl > 15 && !strncasecmp(de->d_name, "ps4textures", 11) && !strcasecmp(de->d_name + nl - 4, ".cpk")) count++;
+    }
+    closedir(d);
+    return count;
+}
+static int g_ps4tex_on;  // (archives put into the image this run)
+#include "../d3_ps4tex.h"
+static void ps4tex_progress(double f, const char *msg, void *ud) {
+    (void)f, (void)ud;
+    if (msg && *msg) LOG("[ps4tex] %s\n", msg);
+}
+static void ps4tex_setup(void) {
+    if (!game_is_d3()) return;
+    char dir[1100];
+    // D3_PS4TEX_CONVERT=<folder>[|<folder>...] (tests): the same conversion as Video > Convert PS4 textures (ui/menu.mm)
+    // without the folder dialog, before the archives are counted
+    const char *cv = getenv("D3_PS4TEX_CONVERT");
+    if (cv && *cv) {
+        char buf[2048], why[300] = "";
+        const char *roots[8];
+        int nr = 0;
+        snprintf(buf, sizeof buf, "%s", cv);
+        for (char *p = strtok(buf, "|"); p && nr < 8; p = strtok(NULL, "|")) roots[nr++] = p;
+        fs_ps4tex_count(dir, sizeof dir);
+        int c = d3_ps4tex_convert(roots, nr, g_romfs_dir, dir, ps4tex_progress, NULL, why, sizeof why);
+        LOG("[ps4tex] test conversion: %d textures into %s%s%s\n", c, dir, c < 0 ? " - failed: " : "", c < 0 ? why : "");
+    }
+    if (!g_settings.ps4_textures) return;
+    int n = fs_ps4tex_count(dir, sizeof dir);
+    if (!n) { LOG("[fs] PS4 textures are on, but %s has no PS4Textures_*.cpk: the Switch textures are used\n", dir); return; }
+    romfs_set_extra("Update2/CPKs", dir);
+    g_ps4tex_on = n;
+    LOG("[fs] PS4 textures: %d archive%s from %s\n", n, n == 1 ? "" : "s", dir);
+}
+
 static void base_open(void) {
     if (g_base_open) return;
+    ps4tex_setup();
     char path[1100], why[256] = "";
     // (Link's Awakening's data is under region_common/; Diablo III's under CPKs/)
     snprintf(path, sizeof path, game_is_d3() ? "%s/CPKs" : "%s/region_common", g_romfs_dir);
@@ -444,16 +501,17 @@ static void rom_index(void) {
     if (dl > 6 && dl - 6 < sizeof game_dir && !strcmp(g_romfs_dir + dl - 6, "/romfs"))
         memcpy(game_dir, g_romfs_dir, dl - 6), game_dir[dl - 6] = 0;
     GameRomfsCheck *check = game_romfs_check_begin(game_version());
-    int odd = 0, copies = 0;
+    int odd = 0, copies = 0, ours = 0;
     rt_romfs_bytes = 0;
     for (int i = 0; i < rom_nfiles; i++) {
         if (game_dir[0] && game_romfs_exefs_copy(game_dir, rom_files[i].path, rom_files[i].size)) { copies++; continue; }
+        if (g_ps4tex_on && !strncmp(rom_files[i].path, "Update2/", 8)) { ours++; continue; }  // (PS4 textures: ours)
         rt_romfs_bytes += rom_files[i].size;  // (the game's sizes, not a seed's)
         if (!game_romfs_check_file(check, rom_files[i].path, rom_files[i].size) && odd++ < 20)
             LOG("[fs] romfs: not one of the game's files: %s (%llu bytes)\n", rom_files[i].path,
                 (unsigned long long)rom_files[i].size);
     }
-    rt_romfs_files = rom_nfiles - copies;
+    rt_romfs_files = rom_nfiles - copies - ours;
     if (copies) LOG("[fs] romfs: %d %s of the game code at the root, ignored\n", copies, copies == 1 ? "copy" : "copies");
     if (odd > 20) LOG("[fs] romfs: %d more files that aren't the game's\n", odd - 20);
     int missing = game_romfs_check_end(check);
@@ -1244,6 +1302,15 @@ SERVICE("fsp-srv", fsp_srv) {
         uint8_t type = IN(uint8_t, 0x8 + 0x18);  // attribute.type
         char sub[64];
         snprintf(sub, sizeof sub, "save_%u", type);
+        {   // (couch co-op, services/acc.c: players 2-4's own users save to save_p2..save_p4; player 1 as before)
+            extern int acc_user_index(const uint8_t *uid);
+            uint8_t uid[16];
+            memcpy(uid, req->data + 0x10, 16);  // attribute.uid
+            int n = acc_user_index(uid);
+            if (n >= 1) snprintf(sub, sizeof sub, "save_p%d", n + 1);
+            static int said;
+            if (n >= 1 && said++ < 8) LOG("[fs] player %d's save: %s\n", n + 1, sub);
+        }
         Service *mount = open_host_fs(sub);
         if (mount) ipc_return_object(resp, mount);
         else resp->result = errno_result();
