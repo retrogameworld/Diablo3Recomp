@@ -2,6 +2,39 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.5.0 (2026-12-09)
+Settings in order, Seasonal Rebirth, and the target outline at high resolutions.
+
+Fixes
+- **The outline on the thing you target is back.** The red outline on the monster you target (and the blue one on
+  people and objects) was almost invisible at 4K and thinner than it should be at lower resolutions: our fix for the
+  thin white line around the hero also covered it. That fix now applies only to the hero's see-through glow; the
+  white line stays gone.
+- Windows now shows the game as "Diablo III Recomp" (the firewall question for LAN play said "lasrecomp"; also Task
+  Manager and the file's Properties).
+
+Settings in order (PC Settings)
+- **Video** has only picture settings. The picture switches that were under Mods > Comfort (Hide HUD, Hide Target
+  Health Bar, No Target Glow On Monsters, No Red Outline On Monsters, Darkening of Tristram Look) are in Video >
+  Interface And Look.
+- **Gameplay** (new; the first half of the old Mods tab): Offline Season, season buffs and events, Seasonal Rebirth,
+  Comfort (No Achievement Pop-ups, Quiet Start, Pick Up Legendaries Automatically), amiibo Portal.
+- **Cheats** (new; the rest of the old Mods tab): the cheats, speeds, Item Drop Level, multipliers, Bigger Stash,
+  Legendary Drops.
+- **Multiplayer** (new): **Profile name** (the name under P1 on the main menu; was Video > Player > Player name),
+  Players 2-4 save, LAN play and LAN addresses (were under Video).
+- Nothing you set changes: only where it is shown.
+
+New
+- Gameplay > **Seasonal Rebirth** (needs an Offline Season): Rebirth on the hero select screen works offline. The
+  hero starts again at level 1 as a seasonal hero (its old level does not come back) and its gear goes to the town
+  mailbox's Season Cache, where a non-seasonal hero can move it to the stash or the bag. With this switch on, nothing
+  in the Season Cache is ever removed, whatever expiry date it shows (the game would delete it after 30 days). To end
+  the season, pick a higher Offline Season: the hero becomes a normal hero again. Back up your saves first. (#52)
+
+- After updating, the first start builds the game code again, once (only the changed part: quick).
+- Also has everything in v1.4.0 below.
+
 ## v1.4.0 (2026-12-08)
 Many new options, several of them ideas from NSD3Recomp (written as our own code). Everything new is off or unchanged
 by default: the game plays as before until you turn something on.

@@ -163,18 +163,23 @@ static const struct { const char *label, *desc; int comfort; } k_extras[D3_EXTRA
     {"No Achievement Pop-ups", "No banner when you earn an achievement. You still get the achievement and its reward.", 1},
     {"No Torment-Only Drops Limit", "Items that normally drop only in Torment difficulties can drop in any difficulty.", 0},
     {"Hide HUD", "Hides the skill bar, health and resource globes, minimap and quest panels during play, for screenshots "
-                 "or a clean screen. Menus still work.", 1},
-    {"Hide Target Health Bar", "No health bar at the top for the monster, elite or boss you are fighting.", 1},
+                 "or a clean screen. Menus still work.", 3},
+    {"Hide Target Health Bar", "No health bar at the top for the monster, elite or boss you are fighting.", 3},
     {"Quiet Start", "The autosave notice at start goes away as soon as the game has loaded, without its "
                     "10-second minimum.", 1},
-    {"No Target Glow On Monsters", "Monsters you target get no red glow under them (friendly characters keep theirs).", 1},
+    {"No Target Glow On Monsters", "Monsters you target get no red glow under them (friendly characters keep theirs).", 3},
     {"Darkening of Tristram Look", "The old-school pixel look of the Darkening of Tristram event, in every area. Only the "
-                                     "picture changes: you still run and turn as usual.", 1},
+                                     "picture changes: you still run and turn as usual.", 3},
     {"Pick Up Legendaries Automatically", "Legendary and set items are picked up by walking near them, like gold. "
                                            "An item you drop yourself stays on the ground.", 1},
     {"Permanent Nephalem Glory", "Every hero always has the Nephalem Glory buff (as if you had just picked up a glory "
                                   "globe).", 0},
-    {"No Red Outline On Monsters", "The monster you target gets no red outline (other characters keep theirs).", 1},
+    {"No Red Outline On Monsters", "The monster you target gets no red outline (other characters keep theirs).", 3},
+    {"Seasonal Rebirth", "Rebirth on the hero select screen works offline: the hero starts again at level 1 as a "
+                         "seasonal hero (its old level does not come back). Its gear goes to the town mailbox's Season "
+                         "Cache: open it with a non-seasonal hero. Nothing there is removed, whatever expiry date it "
+                         "shows. To end the season, pick a higher Offline Season: the hero becomes a normal hero "
+                         "again. Needs an Offline Season. Back up your saves first.", 2},
 };
 int d3_mods_item_level(void) { return g_settings.d3_item_level >= 1 && g_settings.d3_item_level <= 70 ? g_settings.d3_item_level : 0; }
 const char *d3_extra_info(int i, const char **desc, int *comfort) {
@@ -199,6 +204,11 @@ static const struct { uint32_t off, word, bit; } k_xsites[] = {
     {0x335b28, 0x52800014, D3X_QUIET_START},  // (not opening the window at all left the title screen out: x4 test)
     // RActorHighlight: hostile -> keep "no light" (-1), and the friendly light id without the cmp's flags
     {0x310ec4, 0x350000a0, D3X_NO_TARGET_GLOW}, {0x310ecc, 0x52801120, D3X_NO_TARGET_GLOW},
+    // (GitHub #52) hero select's Rebirth: its "is the season still running" answer (online, FALSE offline) -> TRUE
+    // (UIHeroSelect sSeasonConfirmationCallback, C variant); and the town mailbox's season items never expire
+    // (sCleanupExpiredSeasonalRolloverAndChallengeItems: "an item is 30 days old" b.gt -> nop; offline that clock is
+    // the PC's). Only with an Offline Season (init).
+    {0x35b940, 1, D3X_SEASON_REBIRTH}, {0x0b0d38, 0xd503201f, D3X_SEASON_REBIRTH},
 };
 enum { NXSITES = sizeof k_xsites / sizeof *k_xsites };
 // (GitHub #22) Experience / Gold multipliers and the stash size: the Mods tab's choices
@@ -242,7 +252,7 @@ static void init(void) {
                 g_words[g_nwords++].gamble = k_sites[i].cheat == D3C_LEGCHANCE;
             }
         for (int i = 0; i < NXSITES; i++)
-            if (g_settings.d3_extras & k_xsites[i].bit) {
+            if ((g_settings.d3_extras & k_xsites[i].bit) && (k_xsites[i].bit != D3X_SEASON_REBIRTH || g_season)) {
                 g_words[g_nwords].addr = MAIN + k_xsites[i].off, g_words[g_nwords].word = k_xsites[i].word;
                 g_words[g_nwords++].gamble = false;
             }
@@ -1686,6 +1696,37 @@ static uint64_t tour_find_portal(Cpu *c, uint32_t world, uint32_t to) {  // ACD 
     }
     return 0;
 }
+// D3_TOUR_PORTAL=<world SNO hex>[:<n>] (GitHub #54: walk through a town gate in a test): one period after the first
+// stop, the hero uses the n-th portal (default 0) of the current world that leads to that world; all are logged.
+static int tour_portal_test(Cpu *c, uint32_t acd) {
+    static int done;
+    const char *e = getenv("D3_TOUR_PORTAL");
+    if (!e || done) return 0;
+    done = 1;
+    uint32_t to = (uint32_t)strtoul(e, NULL, 16);
+    const char *p = strchr(e, ':');
+    int want = p ? atoi(p + 1) : 0, k = 0;
+    uint64_t pacd = gcall3(c, F_ACDGET, acd, 0, 0), use = 0;
+    uint32_t world = pacd ? LD32(pacd + ACD_WORLD) : 0xffffffffu;
+    static uint64_t it[2];
+    static volatile uint32_t dest[4];
+    it[0] = 0xffff, it[1] = 0;
+    for (int i = 0; i < 0x10000; i++) {
+        uint64_t a = gcall3(c, F_ACTOR_NEXT, (uint64_t)(uintptr_t)it, 0, 0);
+        if (!a) break;
+        uint64_t ad = tour_actor_acd(c, a);
+        if (!ad || LD32(ad + ACD_WORLD) != world) continue;
+        dest[0] = dest[1] = dest[2] = dest[3] = 0xffffffffu;
+        gcall3(c, F_PORTAL_DEST, a, (uint64_t)(uintptr_t)dest, 0);
+        if (dest[0] == 0xffffffffu) continue;
+        LOG("[tour] portal %d: ACD %#x actor SNO %#x -> world %#x (%#x %#x)%s\n", k, LD32(a + ACTOR_ACD),
+            LD32(a + ACTOR_SNO), dest[0], dest[1], dest[2], dest[0] == to && k == want ? " <- used" : "");
+        if (dest[0] == to && k++ == want) use = ad;
+    }
+    if (use) gcall3(c, F_USE_PORTAL, use, pacd, 0);
+    else LOG("[tour] no portal %d to world %#x here\n", want, to);
+    return 1;
+}
 static void tour_pack(Cpu *c, uint32_t acd, int stop, uint32_t wsno, int level) {  // D3_TOUR_PACK="name[*n],..."
     static char list[512], logb[640];
     const char *e = getenv("D3_TOUR_PACK");
@@ -1952,6 +1993,8 @@ static void tour_step(Cpu *c, uint64_t addr) {
             else if (!strncmp(p + 1, "cube", 4)) g_tour_cube = 1;
         }
         if (secs < 3) secs = 3;
+        const char *first = getenv("D3_TOUR_FIRST");  // the first stop is this waypoint (e.g. 6 = The Weeping Hollow)
+        if (first) last = atoi(first) - 1;
         if (start) LOG("[tour] on: from frame %ld, a step every %u s%s%s%s%s\n", start, secs, any ? " (any hook)" : "",
                        g_tour_packs ? ", monster packs" : "", g_tour_rifts ? ", Nephalem Rifts" : "",
                        g_tour_boss ? ", Rift Guardian" : "");
@@ -2008,6 +2051,7 @@ static void tour_step(Cpu *c, uint64_t addr) {
             }
         }
         if (g_tour_cube) { tour_cube(c, acd, rows, n, ow); goto done; }
+        if (stops >= 1 && tour_portal_test(c, acd)) goto done;
         if ((g_tour_packs || g_tour_rifts) && tour_extra(c, pl, acd, rows, n, ow, &stops)) goto done;
         int w = -1;
         for (uint32_t k = 1; k <= n && w < 0; k++) {

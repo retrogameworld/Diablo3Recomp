@@ -24,9 +24,9 @@ enum {
 enum {
     D3X_NO_ACHIEVE_POPUP = 1u << 0, D3X_NO_TORMENT_GATE = 1u << 1, D3X_HIDE_HUD = 1u << 2, D3X_HIDE_TARGET_BAR = 1u << 3,
     D3X_QUIET_START = 1u << 4, D3X_NO_TARGET_GLOW = 1u << 5, D3X_RETRO_LOOK = 1u << 6, D3X_LEG_PICKUP = 1u << 7,
-    D3X_GLORY = 1u << 8, D3X_NO_OUTLINE = 1u << 9,
+    D3X_GLORY = 1u << 8, D3X_NO_OUTLINE = 1u << 9, D3X_SEASON_REBIRTH = 1u << 10,
 };
-#define D3_EXTRA_COUNT 10
+#define D3_EXTRA_COUNT 11
 int d3_mods_item_level(void);  // Mods > Item Drop Level: 1..70, 0 = the game's (d3_gen_patch.py 0x889bdc)
 // d3_loot: legendary drops
 enum { D3L_NORMAL, D3L_ANCIENT, D3L_PRIMAL, D3L_NO_PRIMAL, D3L_NO_ANCIENT, D3L_COUNT };
@@ -36,7 +36,9 @@ uint32_t d3_season_theme(int season);
 int d3_mods_season(void);
 // cheat i (bit 1 << i): its Mods tab label and description
 const char *d3_cheat_info(int i, const char **desc);
-// extra switch i (bit 1 << i of d3_extras): label, description, and whether it is a comfort option (not a cheat)
+// extra switch i (bit 1 << i of d3_extras): label, description, and its kind (its tab): 3 picture / interface (Video),
+// 1 comfort option (Gameplay), 0 cheat-like (Cheats), 2 a
+// season option (listed under Seasons; needs an Offline Season)
 const char *d3_extra_info(int i, const char **desc, int *comfort);
 // the folder Challenge Rift offline reads its files from (d3hack's rift_data)
 const char *d3_rift_dir(void);

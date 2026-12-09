@@ -25,7 +25,7 @@ HLE_FUNC("_ZN2nn3hid21ShowControllerSupportERKNS0_20ControllerSupportArgE", d3_s
 
 // nn::account::ShowUserSelector(Uid *out, const UserSelectionSettings &) -> Result: the one local user
 // (couch co-op, services/acc.c: the first of our users the game hasn't signed in yet - UserSelectionSettings begins with
-// the list of 8 uids it must not offer; Video > Player > Players 2-4 save: player 1's user (old) or a guest instead)
+// the list of 8 uids it must not offer; Multiplayer > Players 2-4 save: player 1's user (old) or a guest instead)
 HLE_FUNC("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE", d3_show_user_selector) {
     extern int acc_user_count(void);
     extern void acc_user_id_n(int n, uint8_t out[16]);

@@ -2052,17 +2052,29 @@ static bool translate_program_now(Prog *p) {
         static const char *const want =
             "{ vec4 t = texture(t1, uvs(vec2(as_f(r5), as_f(r6)), rscale[2]));\n      r4 = as_u(t[3]);\n    }";
         const char *at = p->fi->msl ? strstr(p->fi->msl, want) : NULL;
-        if (at && strstr(p->fi->msl, "cb3[118][3]") && strstr(p->fi->msl, "0x3e000000u") && !getenv("D3_HERO_EDGE_GLOW")) {
+        const char *rgb = p->fi->msl ? strstr(p->fi->msl, "r0 = as_u(t[0]);\n      r1 = as_u(t[1]);\n      r2 = as_u(t[2]);")
+                                     : NULL;
+        if (at && rgb && rgb < at && strstr(p->fi->msl, "cb3[118][3]") && strstr(p->fi->msl, "0x3e000000u") &&
+            !getenv("D3_HERO_EDGE_GLOW")) {
             // (the reach: one pixel per 360 lines of the mask - 3 at 1080p, 6 at 4K, 12 at 8K. k = lines / 1080 still
             // left a thin grey line at 4K, the tester 2026-11-15 screenshot, reproduced on his save; / 360 clean. Looked at in
             // steps of k / 3 pixels: at most 7 x 7 lookups at any size. D3_HERO_EDGE_DIV=<lines> (test): other reach)
-            static char repl[700];
+            // Only for the hero's see-through glow: the same shader draws the outline of the targeted monster (red)
+            // or person / object (blue), and the widened test ate that outline at 4K (the tester 2026-12-09: "the red target
+            // outline at 4K"; laptop tgt5_4k vs tgt5_4korig: gone vs a clear red / blue line). The game draws the
+            // see-through glow in plain grey (RActorGfx sSelectOccludedShader: 0x80 0x80 0x80) and the outlines in
+            // colour, so the blurred colour (t0, read into r0-r2 just before) tells them apart: grey -> widened
+            // test, coloured -> the game's own single lookup.
+            static char repl[1100];
             snprintf(repl, sizeof repl,
-                "{ vec2 uv_ = uvs(vec2(as_f(r5), as_f(r6)), rscale[2]); vec2 px_ = 1.0f / vec2(textureSize(t1, 0)); "
-                "float m_ = 0.0f; int k_ = clamp(int(ceil(float(textureSize(t1, 0).y) / %d.0f)), 1, 12); "
+                "{ vec2 uv_ = uvs(vec2(as_f(r5), as_f(r6)), rscale[2]); float m_ = texture(t1, uv_).w;\n"
+                "      float hi_ = max(as_f(r0), max(as_f(r1), as_f(r2))), lo_ = min(as_f(r0), min(as_f(r1), as_f(r2)));\n"
+                "      if (hi_ - lo_ <= 0.%02df * hi_) { vec2 px_ = 1.0f / vec2(textureSize(t1, 0)); "
+                "int k_ = clamp(int(ceil(float(textureSize(t1, 0).y) / %d.0f)), 1, 12); "
                 "int s_ = max(1, (k_ + 2) / 3); k_ = (k_ + s_ - 1) / s_ * s_;\n"
                 "      for (int dy_ = -k_; dy_ <= k_; dy_ += s_) for (int dx_ = -k_; dx_ <= k_; dx_ += s_) "
-                "m_ = max(m_, textureLod(t1, uv_ + vec2(dx_, dy_) * px_, 0.0f).w);\n      r4 = as_u(m_);\n    }",
+                "m_ = max(m_, textureLod(t1, uv_ + vec2(dx_, dy_) * px_, 0.0f).w); }\n      r4 = as_u(m_);\n    }",
+                getenv("D3_HERO_EDGE_GREY") ? atoi(getenv("D3_HERO_EDGE_GREY")) % 100 : 20,  // (test: 0.<nn>)
                 getenv("D3_HERO_EDGE_DIV") ? atoi(getenv("D3_HERO_EDGE_DIV")) : 360);
             size_t pre = (size_t)(at - p->fi->msl), wl = strlen(want), rl = strlen(repl), tl = strlen(p->fi->msl);
             char *s = malloc(tl - wl + rl + 1);
@@ -2071,7 +2083,8 @@ static bool translate_program_now(Prog *p) {
                 memcpy(s + pre, repl, rl);
                 memcpy(s + pre + rl, at + wl, tl - pre - wl + 1);
                 p->fi->msl = s;  // (the translator's copy is left as it was: one small string per program)
-                LOG("[shader] Diablo III hero glow: mask test widened (fs %llx)\n", (unsigned long long)p->code[1]);
+                LOG("[shader] Diablo III hero glow: mask test widened, grey glow only - target outlines as the game "
+                    "draws them (fs %llx)\n", (unsigned long long)p->code[1]);
             }
         }
     }

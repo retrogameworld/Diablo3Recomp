@@ -23,7 +23,17 @@ The save editor that comes with each release (see [Save editor](#save-editor-d3-
 
 ![D3 Studio Recomp save editor](docs/images/save_editor.png)
 
-## What's new in v1.4.0 (2026-12-08)
+## What's new in v1.5.0 (2026-12-09)
+- The settings are in order: Video has only picture settings; new tabs Gameplay (seasons, Seasonal Rebirth, comfort
+  options), Cheats and Multiplayer (profile name, couch co-op, LAN play). Your settings stay as they were.
+- Gameplay > Seasonal Rebirth: Rebirth a normal hero as a seasonal hero offline. (#52)
+- Multiplayer > Profile name: the name under P1, changed in the menu (no text file needed).
+- Fixed: the red outline on the monster you target (and the blue one on people and objects) was almost invisible
+  at 4K.
+- Windows shows the game as "Diablo III Recomp" (firewall prompt for LAN play, Task Manager).
+- (v1.4.0) Everything below.
+
+### v1.4.0 (2026-12-08)
 Many new options, all off by default (details in `CHANGELOG.txt`):
 - 120 fps without the double image on moving characters; no longer experimental.
 - Couch co-op: players 2-4 get their own saves (their own heroes, stash and Paragon).
@@ -277,11 +287,24 @@ The name the main menu shows for you is your Windows user name. To show another 
 - Offline play: online-only menus, Season / Leaderboard / store entries and "Not Signed In" messages are gone;
   "Exit Game" on the main menu
 
-## Mods (PC Settings > Mods)
-All off by default; changes apply after a restart. Back up your saves before trying them.
+## Gameplay and Cheats (PC Settings > Gameplay, PC Settings > Cheats)
+All off by default; changes apply after a restart. Back up your saves before trying them. (Until v1.4.0 these were
+all on one tab called Mods.)
+
+Gameplay:
 - **Offline seasons 14-40:** make seasonal heroes offline, with the Season Journey.
 - **Season buffs and events:** the chosen season's own theme, or any of 20 buffs / events at once (Kanai's Powers,
   Ethereal Items, Double Treasure Goblins, Soul Shards, ...).
+- **Seasonal Rebirth:** Rebirth on the hero select screen works offline (a normal hero starts again at level 1 as a
+  seasonal hero; its gear waits in the town mailbox's Season Cache and is never removed). (#52)
+- **Comfort:** No Achievement Pop-ups, Quiet Start, Pick Up Legendaries Automatically.
+- **amiibo Portal:** the amiibo the portal reads (Loot Goblin opens The Vault; any other summons a Champion pack).
+- **Challenge Rift offline:** the weekly Challenge Rift without servers (Game Settings > Mode > Challenge Rifts; the
+  game unlocks it after a solo greater rift). It needs the rift files from d3hack, which are not included here: copy
+  the files from d3hack's `examples/config/d3hack-nx/rift_data` folder (`challengerift_config.dat` and
+  `challengerift_00.dat` ...) into a folder named `challenge_rifts` inside the `data` folder. A new rift every week.
+
+Cheats:
 - **Cheats:** all difficulties, free Kanai's Cube, instant town portal, no cooldowns, instant crafting (identify,
   craft, enchant, cube), gem upgrades always work / faster / straight to level 150, infinite resource, extra greater
   rift orbs, the same legendary twice, easy kill damage, red damage numbers, drop any item, guaranteed legendaries
@@ -296,15 +319,11 @@ All off by default; changes apply after a restart. Back up your saves before try
   space stays on your account when this is set back to Normal. (The bag can't grow: the game has its 60 slots built
   in as a fixed 10 x 6 grid.)
 - **Legendary drops:** always ancient, always primal, no primal or no ancient.
-- **Challenge Rift offline:** the weekly Challenge Rift without servers (Game Settings > Mode > Challenge Rifts; the
-  game unlocks it after a solo greater rift). It needs the rift files from d3hack, which are not included here: copy
-  the files from d3hack's `examples/config/d3hack-nx/rift_data` folder (`challengerift_config.dat` and
-  `challengerift_00.dat` ...) into a folder named `challenge_rifts` inside the `data` folder. A new rift every week.
-- **Comfort:** No Achievement Pop-ups, Hide HUD, Hide Target Health Bar, Quiet Start, No Target Glow On Monsters,
-  No Red Outline On Monsters, Pick Up Legendaries Automatically, Darkening of Tristram Look (the event's pixel look in
-  every area).
 - **More cheats:** No Torment-Only Drops Limit, Permanent Nephalem Glory, Item Drop Level (the level of the items
   that drop, 1-70).
+
+Picture switches (PC Settings > Video > Interface And Look): Hide HUD, Hide Target Health Bar, No Target Glow On
+Monsters, No Red Outline On Monsters, Darkening of Tristram Look (the event's pixel look in every area).
 
 ## PS4 textures (optional)
 Many of the game's textures are twice as large on the PS4. If you own the PS4 version, the game can build its larger
@@ -319,19 +338,19 @@ textures from your copy, on your PC; nothing is shared or uploaded, and nothing 
 
 ## LAN play (home network)
 Play together with other PCs on your home network through the game's own Local Communication mode (up to 4 players).
-1. On every PC: PC Settings > Video > Player > **LAN play (home network)** on, restart. All PCs need the same version
-   and the same Mods settings. Windows asks to allow the game through its firewall: allow it for Private networks.
+1. On every PC: PC Settings > Multiplayer > **LAN play (home network)** on, restart. All PCs need the same version
+   and the same Gameplay and Cheats settings. Windows asks to allow the game through its firewall: allow it for Private networks.
 2. Host: main menu > **Network Settings** > **Local Communication**, then start your game.
 3. Join: in your game open the pause menu (Minus on a controller), press **R** (View Players Nearby), pick the host,
    **Join Party**, then **Enter Game**.
-4. If the host doesn't show up: PC Settings > Video > Player > **LAN addresses**: the host PC's address on your home
+4. If the host doesn't show up: PC Settings > Multiplayer > **LAN addresses**: the host PC's address on your home
    network (for example 192.168.1.20).
 
 Seasonal heroes play only with seasonal heroes, and non-seasonal with non-seasonal (the game's own rule). Tested with
 two copies on one PC; between two PCs it is not tested yet - please report how it goes.
 
 ## Known issues
-- Mods: extra season buffs and events show as empty green frames in the buff bar. The buffs work; the game only has
+- Gameplay: extra season buffs and events show as empty green frames in the buff bar. The buffs work; the game only has
   icon art for each season's own theme buff.
 - A short stutter the first time a new effect appears that isn't in the game's shader list yet (its shaders are
   prepared then and kept for next time), and short pauses while a new area loads.

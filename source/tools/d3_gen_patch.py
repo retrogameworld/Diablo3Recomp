@@ -114,6 +114,10 @@ MOD_VARIANTS = {
                                              #   the data-load wait stays). Not opening the window lost the title screen
     0x310ec4: (0x7100001f, [0x350000a0]),   # no target glow on monsters: RActorHighlight hostile keeps no light
     0x310ecc: (0x1a881500, [0x52801120]),   #   friendly light id without the cmp's flags
+    0x35b940: (0xb9000101, [(1, 'ST32(c->x[8], 1u);')]),
+                                             # seasonal rebirth (GitHub #52): hero select's season confirmation callback:
+                                             #   str w1 (bSeasonConfirmedAvailable, FALSE offline) -> 1
+    0x0b0d38: (0x54fff2ac, [0xd503201f]),   #   the town mailbox's season items: "30 days old" b.gt -> nop (never expire)
     0x889bdc: (0x91007280, [(1, '{ extern int d3_mods_item_level(void); int lv_ = d3_mods_item_level(); '
                                 'if (lv_ >= 1 && lv_ <= 70) ST32(c->x[19] + 4ull, (uint32_t)lv_); '
                                 'c->x[0] = c->x[20] + 0x1cull; }')]),

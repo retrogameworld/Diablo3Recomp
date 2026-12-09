@@ -150,6 +150,8 @@ $(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"'
 # (Diablo III Recomp's release version: D3_VERSION, in the log's first line)
 D3_VERSION := $(shell head -1 D3_VERSION 2>/dev/null)
 $(B)/rt/main.o: RTFLAGS += -DD3_VERSION='"$(D3_VERSION)"'
+# (the .exe's version for Windows: Properties > Details, Task Manager)
+D3_RCVER := $(shell echo '$(D3_VERSION)' | awk -F. '{printf "-DD3_V1=%d -DD3_V2=%d -DD3_V3=%d", $$1, $$2, $$3}')
 $(B)/rt/main.o: D3_VERSION
 $(B)/rt/services/lan.o: RTFLAGS += -DD3_VERSION='"$(D3_VERSION)"'
 $(B)/rt/services/lan.o: D3_VERSION
@@ -238,9 +240,9 @@ gen-objs: $(GEN_OBJ)
 # Runtime objects only (no generated code, no link): quick compile check
 runtime-objs: $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ)
 
-$(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico runtime/platform/windows.manifest
+$(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico runtime/platform/windows.manifest D3_VERSION
 	@mkdir -p $(dir $@)
-	$(WINDRES) -I docs/icon -I runtime/platform -O coff $< -o $@
+	$(WINDRES) -I docs/icon -I runtime/platform $(D3_RCVER) -O coff $< -o $@
 
 VERSION  := $(shell sed -n 's/^\#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
 

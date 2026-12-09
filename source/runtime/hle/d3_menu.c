@@ -18,7 +18,7 @@ int d3_options_tab_shown(int which) { (void)which; return getenv("D3_MENU_ALL") 
 // Pause menu entries (main+0x21f480, d3_gen_patch.py 2d) by the game's id: 2 Network Settings, 4 Challenges,
 // 5 Leaderboards, 6 Season Journey, 9 Connect to Diablo Servers. Challenges work offline and are on the main menu's More
 // page too (GitHub #3); in play they were only there, so checking progress meant leaving the game (GitHub #16).
-// With Video > Player > LAN play on, Network Settings (2) is shown too: its "Local Communication" entry is how the game
+// With Multiplayer > LAN play on, Network Settings (2) is shown too: its "Local Communication" entry is how the game
 // enters LAN play (services/lan.c), and players join from the pause menu's View Players Nearby (R).
 extern bool lan_enabled(void);  // runtime/services/lan.h
 int d3_pause_entry_shown(int id) { return id == 4 || (id == 2 && lan_enabled()) || getenv("D3_MENU_ALL") != NULL; }

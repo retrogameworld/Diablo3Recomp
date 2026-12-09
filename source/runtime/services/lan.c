@@ -602,7 +602,7 @@ static void log_mismatch(uint32_t ip, uint16_t port, int why, const Compat *c, c
     memcpy(v, c->version, 16);
     v[16] = 0;
     for (int i = 0; v[i]; i++) if ((unsigned char)v[i] < 0x20 || v[i] == 0x7f) v[i] = '?';
-    static const char *const whys[] = {"", "another LAN protocol", "", "other Mods settings (drops / season)",
+    static const char *const whys[] = {"", "another LAN protocol", "", "other Gameplay / Cheats settings (drops / season)",
                                        "another room code"};
     if (why == 2)
         LANLOG("found %s at %s but it runs %s (this is %s): not listed\n", safe_name(name, nm), ipstr(ip, b), v,

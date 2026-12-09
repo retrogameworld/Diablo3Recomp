@@ -724,6 +724,58 @@ extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 
+// The more switches (d3_extras; ideas from NSD3Recomp, own code) of one kind, as rows: 3 picture / interface (Video),
+// 2 season (Gameplay), 1 comfort (Gameplay), 0 cheat-like (Cheats) - hle/d3_mods.c k_extras
+static void d3_extras_rows(int want_kind) {
+    for (int i = 0; i < D3_EXTRA_COUNT; i++) {
+        const char *desc = "";
+        int kind = 0;
+        const char *label = d3_extra_info(i, &desc, &kind);
+        if (!label || !*label || kind != want_kind) continue;
+        char full[600];
+        snprintf(full, sizeof full, "%s Applies after a restart.", desc);
+        bool on = (g_settings.d3_extras >> i & 1) != 0;
+        if (opt_toggle(label, &on, false, full))
+            g_settings.d3_extras = on ? g_settings.d3_extras | 1u << i : g_settings.d3_extras & ~(1u << i);
+    }
+}
+
+// Diablo III: the Multiplayer tab - the player's name, couch co-op saves and LAN play (the tester 2026-12-09: LAN play
+// under Video "makes no sense"; they were the Video tab's last rows until v1.4.0)
+static void tab_multiplayer(void) {
+    opt_begin("##multiplayer", ImGui::GetFontSize() / 34);
+    // (the tester 2026-11-17: the name under P1 - the player, not the hero; services/acc.c)
+    // (the tester 2026-12-09 asked for "a change profile name in the settings" - it was this row, then under Video > Player,
+    // called Player name: named Profile name now, his word for it)
+    opt_section("Profile");
+    opt_text("Profile name", g_settings.player_name, sizeof g_settings.player_name, "Your PC's user name",
+             "Your profile's name in the game: shown under P1 on the main menu (on a Switch, your account's name - "
+             "your heroes keep their own names). Empty: this PC's user name. Shows from the next start of the game.");
+    opt_section("Couch co-op");
+    {   // (couch co-op: services/acc.c - players 2-4 used to share player 1's save)
+        static const char *cs[] = {"Their own saves", "Player 1's heroes", "Guests"};
+        opt_choice("Players 2-4 save", &g_settings.d3_coop_saves, cs, 3, 0,
+                   "Couch co-op. Their own saves: like on a console, each extra player has their own heroes, stash and "
+                   "Paragon (a fresh account at first). Player 1's heroes: extra players pick from player 1's heroes, "
+                   "as before - but the stash, gold and Paragon are shared and whoever saves last wins, so don't use "
+                   "the same hero twice. Guests: extra players get a temporary hero and nothing they do is saved.");
+    }
+    // (the tester 2026-12-08: LAN co-op, home network only, off by default; idea from NSD3Recomp, own code: services/lan.c)
+    opt_section("LAN play");
+    opt_toggle("LAN play (home network)", &g_settings.lan_play, false,
+               "Play together with other PCs running this game on your home network, through the game's own Local "
+               "Communication mode. Host: main menu > Network Settings > Local Communication, then start your "
+               "game. Join: in your game open the pause menu (Minus on a controller), press R (View Players "
+               "Nearby), pick the host, Join Party, then Enter Game. Seasonal heroes play only with seasonal "
+               "heroes. Every PC needs the same version and the same Gameplay and Cheats settings (season, buffs, "
+               "drops, multipliers). Windows asks to allow the game through its firewall: allow it for Private networks. "
+               "Applies after a restart.");
+    opt_text("LAN addresses", g_settings.lan_peers, sizeof g_settings.lan_peers, "",
+             "Only needed if the other PC doesn't show up: its address on your home network, for example "
+             "192.168.1.20 (several: separate them with commas).");
+    opt_end();
+}
+
 static void tab_display(void) {
     float scale = ImGui::GetFontSize() / 34;
     opt_begin("##video", scale);
@@ -1010,32 +1062,9 @@ static void tab_display(void) {
                "Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
                "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.");
 
-    if (game_is_d3()) {  // (the tester 2026-11-17: the name under P1 - the player, not the hero; services/acc.c)
-        opt_section("Player");
-        opt_text("Player name", g_settings.player_name, sizeof g_settings.player_name, "Your PC's user name",
-                 "Your name in the game: shown under P1 on the main menu (on a Switch, your account's name - your heroes "
-                 "keep their own names). Empty: this PC's user name. Shows from the next start of the game.");
-        {   // (couch co-op: services/acc.c - players 2-4 used to share player 1's save)
-            static const char *cs[] = {"Their own saves", "Player 1's heroes", "Guests"};
-            opt_choice("Players 2-4 save", &g_settings.d3_coop_saves, cs, 3, 0,
-                       "Couch co-op. Their own saves: like on a console, each extra player has their own heroes, stash and "
-                       "Paragon (a fresh account at first). Player 1's heroes: extra players pick from player 1's heroes, "
-                       "as before - but the stash, gold and Paragon are shared and whoever saves last wins, so don't use "
-                       "the same hero twice. Guests: extra players get a temporary hero and nothing they do is saved.");
-        }
-        // (the tester 2026-12-08: LAN co-op, home network only, off by default; idea from NSD3Recomp, own code: services/lan.c)
-        opt_section("LAN play");
-        opt_toggle("LAN play (home network)", &g_settings.lan_play, false,
-                   "Play together with other PCs running this game on your home network, through the game's own Local "
-                   "Communication mode. Host: main menu > Network Settings > Local Communication, then start your "
-                   "game. Join: in your game open the pause menu (Minus on a controller), press R (View Players "
-                   "Nearby), pick the host, Join Party, then Enter Game. Seasonal heroes play only with seasonal "
-                   "heroes. Every PC needs the same version and the same Mods settings (season, buffs, drops, "
-                   "multipliers). Windows asks to allow the game through its firewall: allow it for Private networks. "
-                   "Applies after a restart.");
-        opt_text("LAN addresses", g_settings.lan_peers, sizeof g_settings.lan_peers, "",
-                 "Only needed if the other PC doesn't show up: its address on your home network, for example "
-                 "192.168.1.20 (several: separate them with commas).");
+    if (game_is_d3()) {  // (Profile, co-op and LAN play: the Multiplayer tab, tab_multiplayer)
+        opt_section("Interface And Look");  // (were the Mods tab's Comfort switches until v1.4.0)
+        d3_extras_rows(3);
         opt_end();
         return;
     }  // (the rows below are Link's Awakening's)
@@ -1106,8 +1135,9 @@ static void tab_cosmetics(void) {
     opt_end();
 }
 
-// Diablo III's mods (GitHub #4): offline seasons, season buffs, cheats - runtime/hle/d3_mods.c (GPL-2.0, from d3hack via
-// Diablo III Mobile). All off by default; the game reads them at start.
+// Diablo III's Gameplay tab (the Mods tab until v1.4.0; GitHub #4): offline seasons, season buffs, comfort switches,
+// the amiibo Portal - runtime/hle/d3_mods.c (GPL-2.0, from d3hack via Diablo III Mobile). All off by default; the game
+// reads them at start. The cheats: tab_cheats_d3.
 static void tab_mods(void) {
     opt_begin("##mods", ImGui::GetFontSize() / 34);
     opt_section("Seasons");
@@ -1135,22 +1165,25 @@ static void tab_mods(void) {
         if (opt_toggle(d3_buff_label(i), &on, false, "A season buff or event, for every hero. Applies after a restart. Unless it is the season's own theme, the buff bar shows it as an empty green frame (the game has no picture)."))
             g_settings.d3_buffs = on ? g_settings.d3_buffs | 1u << i : g_settings.d3_buffs & ~(1u << i);
     }
-    // (ideas from NSD3Recomp, own code: d3_extras) comfort switches first, the cheat-like ones after the cheats
-    auto extras = [](bool want_comfort) {
-        for (int i = 0; i < D3_EXTRA_COUNT; i++) {
-            const char *desc = "";
-            int comfort = 0;
-            const char *label = d3_extra_info(i, &desc, &comfort);
-            if (!label || !*label || (comfort != 0) != want_comfort) continue;
-            char full[400];
-            snprintf(full, sizeof full, "%s Applies after a restart.", desc);
-            bool on = (g_settings.d3_extras >> i & 1) != 0;
-            if (opt_toggle(label, &on, false, full))
-                g_settings.d3_extras = on ? g_settings.d3_extras | 1u << i : g_settings.d3_extras & ~(1u << i);
-        }
-    };
+    d3_extras_rows(2);
     opt_section("Comfort");
-    extras(true);
+    d3_extras_rows(1);
+    opt_section("amiibo");
+    {
+    static const char *amiibos[] = {"Off", "Loot Goblin", "Other amiibo"};
+    int am = g_settings.d3_amiibo >= 0 && g_settings.d3_amiibo <= 2 ? g_settings.d3_amiibo : 1;
+    if (opt_choice("amiibo Portal", &am, amiibos, 3, 1,
+                   "The amiibo the amiibo Portal reads when you use it (no real amiibo needed). Loot Goblin opens "
+                   "the portal to The Vault; any other amiibo summons a Champion pack outside town. Once a day "
+                   "each, as on the Switch."))
+        g_settings.d3_amiibo = am;
+    }
+    opt_end();
+}
+
+// Diablo III's Cheats tab (the tester 2026-12-09: put some order in the settings - they were the Mods tab's second half)
+static void tab_cheats_d3(void) {
+    opt_begin("##cheats_d3", ImGui::GetFontSize() / 34);
     opt_section("Cheats");
     for (int i = 0; i < D3_CHEAT_COUNT; i++) {
         const char *desc = "";
@@ -1161,7 +1194,7 @@ static void tab_mods(void) {
         if (opt_toggle(label, &on, false, full))
             g_settings.d3_cheats = on ? g_settings.d3_cheats | 1u << i : g_settings.d3_cheats & ~(1u << i);
     }
-    extras(false);
+    d3_extras_rows(0);
     static const char *speeds[] = {"100%", "125%", "150%", "175%", "200%", "250%", "300%"};
     static const int speed_pct[] = {100, 125, 150, 175, 200, 250, 300};
     int mi = 0, ai = 0;
@@ -1199,13 +1232,6 @@ static void tab_mods(void) {
                        "Crafting materials and Death's Breath you get (picked up, salvaged, from caches), multiplied. "
                        "Applies after a restart."))
             g_settings.d3_mats = d3_mult_values[mt];
-        static const char *amiibos[] = {"Off", "Loot Goblin", "Other amiibo"};
-        int am = g_settings.d3_amiibo >= 0 && g_settings.d3_amiibo <= 2 ? g_settings.d3_amiibo : 1;
-        if (opt_choice("amiibo Portal", &am, amiibos, 3, 1,
-                       "The amiibo the amiibo Portal reads when you use it (no real amiibo needed). Loot Goblin opens "
-                       "the portal to The Vault; any other amiibo summons a Champion pack outside town. Once a day "
-                       "each, as on the Switch."))
-            g_settings.d3_amiibo = am;
         static char snames[D3_STASH_COUNT][24];
         static const char *sizes[D3_STASH_COUNT];
         if (!sizes[0])
@@ -1298,8 +1324,8 @@ static void tab_quit(float scale, bool in_game) {
     snprintf(d2, sizeof d2, d3 ? "Closes the game.%s" : "Closes LAS Recomp.%s", lost);
     // (the tester 2026-11-27: "add a restart button in the quit section" - the program itself closes and starts again, so the
     // settings that apply only at a start take effect; as the settings menu's Restart Now, runtime/main.c rt_quit_exit)
-    snprintf(d3r, sizeof d3r, "Closes the game and starts it again. Settings that apply only at a start (Mods, the game "
-                              "blur filter) take effect.%s", lost);
+    snprintf(d3r, sizeof d3r, "Closes the game and starts it again. Settings that apply only at a start (Gameplay, Cheats, "
+                              "LAN play) take effect.%s", lost);
     opt_begin("##quit", scale);
     opt_section("Quit");
     if (!ask) {
@@ -1509,15 +1535,15 @@ static void focus_check(bool down, bool up, bool any_down, int focused_tab, int 
 static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
-    Tab tabs[11];
+    Tab tabs[13];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
     static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
-                                  "Cosmetics", "Controls", "Quit", "Mods"};
-    static const int order[] = {8, 0, 1, 6, 7, 3, 5, 4, 2, 10, 9};  // (10 Mods: Diablo III only, hle/d3_mods.c)  // Controls, Video, Audio, Gameplay, Cosmetics, Randomizer,
+                                  "Cosmetics", "Controls", "Quit", "Gameplay", "Multiplayer", "Cheats"};
+    static const int order[] = {8, 0, 1, 10, 12, 11, 6, 7, 3, 5, 4, 2, 9};  // (10-12: Diablo III only - 10 its Gameplay (the Mods tab until v1.4.0), 12 its Cheats, 11 Multiplayer)  // Controls, Video, Audio, Gameplay, Cosmetics, Randomizer,
                                                                 // Cheats, Warp, Save Editor, Quit (ids stay: test hooks)
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT, and an eleventh tab cut names short)
-        if ((i != 9 || !prelaunch) && !(game_is_d3() && i >= 2 && i <= 7) && (i != 10 || game_is_d3()))  // (Diablo III: Link's Awakening tabs out)
+        if ((i != 9 || !prelaunch) && !(game_is_d3() && i >= 2 && i <= 7) && (i < 10 || game_is_d3()))  // (Diablo III: Link's Awakening tabs out)
             tabs[ntabs++] = {names[i], i, in_game || (i != 2 && i != 4 && i != 5)};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
@@ -1698,6 +1724,8 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 8: controls_tab_draw(scale); break;
                 case 9: tab_quit(scale, in_game); break;
                 case 10: tab_mods(); break;
+                case 11: tab_multiplayer(); break;
+                case 12: tab_cheats_d3(); break;
                 }
                 static const char *scroll_test = getenv("LARECOMP_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));

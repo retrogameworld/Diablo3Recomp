@@ -1,4 +1,5 @@
 // time:u / time:a / time:s
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
@@ -9,7 +10,18 @@
 static const uint8_t clock_uuid[16] = {0x4c, 0x41, 0x52, 0x65, 0x63, 0x6f, 0x6d, 0x70, 1, 2, 3, 4, 5, 6, 7, 8};
 
 static int64_t steady_seconds(void) { return (int64_t)(rt_ticks() / 19200000ull); }
-static int64_t unix_now(void) { return (int64_t)time(NULL); }
+// (test) LARECOMP_CLOCK_SHIFT_DAYS=<n>: the game's clocks run n days ahead (GitHub #52: the town mailbox's 30-day
+// season items)
+static int64_t clock_shift(void) {
+    static int64_t s = -1;
+    if (s < 0) {
+        const char *e = getenv("LARECOMP_CLOCK_SHIFT_DAYS");
+        s = e ? (int64_t)atoi(e) * 86400 : 0;
+        if (s) LOG("[time] test: clocks %lld days ahead\n", (long long)(s / 86400));
+    }
+    return s;
+}
+static int64_t unix_now(void) { return (int64_t)time(NULL) + clock_shift(); }
 
 static void write_system_context(uint8_t *p) {  // SystemClockContext (0x20)
     int64_t steady = steady_seconds();

@@ -40,7 +40,7 @@ const uint8_t g_user_id[16] = {0x4c, 0x41, 0x52, 0x65, 0x63, 0x6f, 0x6d, 0x70, 0
 
 // Couch co-op (2026-12-08): players 2-4 are users of their own - player 1's id with the last byte 2..4 - with their own
 // saves (fs.c: save_p2..save_p4). Before, the user picker always answered player 1, so player 2 chose from player 1's
-// heroes and both players wrote player 1's save (the stash, gold and Paragon: whoever saved last won). Video > Player >
+// heroes and both players wrote player 1's save (the stash, gold and Paragon: whoever saved last won). Multiplayer >
 // "Players 2-4 save" (d3_coop_saves): 0 their own saves (default), 1 player 1's (the old way), 2 guests (no saving).
 int acc_user_count(void) {
     extern bool game_is_d3(void);
