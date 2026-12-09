@@ -2,6 +2,20 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.5.1 (2026-12-09)
+Smoother at 6K and 8K.
+
+Fixes
+- **6K and 8K run much faster with Ambient occlusion on.** The shading was worked out over every drawn pixel: at 8K
+  (33 million pixels) it took more than half of each frame, 7.6 ms of 13.7 on an RTX 5080. It is now worked out at
+  4K's size at most and stretched smoothly over the bigger picture: 1.3 ms, and it looks the same. At 4K and below
+  nothing changes.
+- The settings window's title says **Custom Settings** (opened from the game's PC Settings entry or F1), so it isn't
+  mixed up with the game's own Options.
+
+- No game code rebuild after updating.
+- Also has everything in v1.5.0 below.
+
 ## v1.5.0 (2026-12-09)
 Settings in order, Seasonal Rebirth, and the target outline at high resolutions.
 

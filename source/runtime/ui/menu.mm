@@ -2035,7 +2035,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         // screen" - rt_request_reboot(RT_REBOOT_TITLE) - is to find a new home; user 2026-10-11.)
         ImGui::PushFont(g_font_big);
         if (d3look) {  // (Diablo III: the title in its face at the top left, a gold rule with a diamond under it)
-            const char *title = "SETTINGS";
+            const char *title = "CUSTOM SETTINGS";  // (the tester 12-09: our own settings, apart from the game's Options)
             ImVec2 tp = ImGui::GetCursorScreenPos();
             ImGui::GetWindowDrawList()->AddText(ImVec2(tp.x + 2 * scale, tp.y + 2 * scale), IM_COL32(0, 0, 0, 200), title);
             ImGui::TextColored(ImVec4(0.92f, 0.78f, 0.50f, 1), "%s", title);
@@ -2046,7 +2046,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                        IM_COL32(0, 0, 0, 200));
             ImGui::Dummy(ImVec2(0, 14 * scale));
         } else
-        ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Settings");
+        ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Custom Settings");
         ImGui::PopFont();
         if (!d3look) {
             float bx = 44 * scale;

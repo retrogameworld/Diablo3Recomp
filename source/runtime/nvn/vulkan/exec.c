@@ -6803,7 +6803,16 @@ static void draw_(CmdRec *r, bool indexed) {
     if (g_gpuprof_frame && gp_n) {
         if (!gp_draws[gp_n - 1]) {  // first draw of the row: its fragment shader hash
             size_t l = strlen(gp_label[gp_n - 1]);
-            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, ", first fs %016llx", (unsigned long long)g_cur_fs_hash);
+            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, ", first fs %016llx (code %llx)", (unsigned long long)g_cur_fs_hash,
+                     (unsigned long long)(st.program ? st.program->stages[1].code_addr : 0));
+            const char *dd = getenv("LARECOMP_DUMP_GLSL");  // (and its GLSL, named by that code address)
+            if (dd && pr->fi->msl && st.program) {
+                char fp[600];
+                snprintf(fp, sizeof fp, "%s/draw_fs_%llx.glsl", dd, (unsigned long long)st.program->stages[1].code_addr);
+                FILE *f = fopen(fp, "rb");
+                if (f) fclose(f);
+                else if ((f = fopen(fp, "wb"))) { fputs(pr->fi->msl, f); fclose(f); }
+            }
         }
         gp_draws[gp_n - 1]++;
     }
@@ -7374,14 +7383,15 @@ static VkImageView raw_view(TexBackend *b) {
 static VkPipelineLayout post_layout;
 static VkDescriptorSetLayout post_set_layout;
 
-static void post_layout_init(void) {  // (post passes and depth_upsample_draw: up to three inputs, 32 bytes of constants)
+static void post_layout_init(void) {  // (post passes and depth_upsample_draw: up to three inputs, 32 bytes of constants;
+                                       // 48 for the ambient occlusion passes)
     if (post_layout) return;
     VkDescriptorSetLayoutBinding b[3];
     for (uint32_t i = 0; i < 3; i++)
         b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = b};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &post_set_layout));
-    VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+    VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
     VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &post_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
     VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &post_layout));
@@ -7543,6 +7553,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     uint32_t ah = post_area_h && post_area_h < dst->height ? post_area_h : dst->height;
     // (before the rendering begins: created inside it, the NVIDIA driver crashed)
     VkPipeline pipe = post_pipeline_kind(fs, kind, sten ? sten->format : VK_FORMAT_UNDEFINED);
+    gp_mark(cb, "ours: %s into %ux%u", fs, aw, ah);  // (LARECOMP_GPUPROF_AT: our own picture steps in the list)
     vk_full_barrier(cb);
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -7668,8 +7679,9 @@ static TexBackend *gtao_image(int i, uint32_t w, uint32_t h) {
 
 // One fullscreen pass into the top-left aw x ah of dst (view dv, format df); load: keep what is there (the apply)
 static void gtao_pass(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, VkImageView dv, VkFormat df,
-                      uint32_t dw, uint32_t dh, uint32_t aw, uint32_t ah, bool mul, const float pc[8]) {
+                      uint32_t dw, uint32_t dh, uint32_t aw, uint32_t ah, bool mul, const float pc[12]) {
     VkPipeline pipe = gtao_pipeline(fs, df, mul);
+    gp_mark(cb, "ours: ambient occlusion %s %ux%u", fs, aw, ah);
     vk_full_barrier(cb);
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv,
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -7681,8 +7693,9 @@ static void gtao_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
     VkDescriptorImageInfo ii[3];
     VkWriteDescriptorSet w[3];
+    bool stretch = !strcmp(fs, "gtao_apply.frag") || !strcmp(fs, "gtao_show.frag");  // (the AO stretched over the scene)
     for (int i = 0; i < n; i++) {
-        ii[i] = (VkDescriptorImageInfo){vk_default_sampler(false), srcs[i], VK_IMAGE_LAYOUT_GENERAL};
+        ii[i] = (VkDescriptorImageInfo){vk_default_sampler(stretch), srcs[i], VK_IMAGE_LAYOUT_GENERAL};
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                       .pImageInfo = &ii[i]};
@@ -7694,7 +7707,7 @@ static void gtao_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
     VkRect2D sc = {{0, 0}, {aw, ah}};
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdSetScissor(cb, 0, 1, &sc);
-    rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+    rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
@@ -7705,7 +7718,13 @@ static void gtao_apply(void) {
     if (!g_settings.gtao) return;  // (the hook ran for the picture looks only)
     TexBackend *cbk = gt.color && gt.color->backend ? gt.color->backend : NULL;
     TexBackend *dbk = gt.depth && gt.depth->backend ? gt.depth->backend : NULL;
-    if (!cbk || !dbk || cbk->samples != 1 || dbk->samples != 1 || !(dbk->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return;
+    if (!cbk || !dbk || cbk->samples != 1 || dbk->samples != 1 || !(dbk->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+        static int nlog;  // (D3_GTAO_LOG: why the AO was skipped)
+        if (getenv("D3_GTAO_LOG") && nlog++ < 5)
+            LOG("[gtao] skipped: colour %s, depth %s, samples %u / %u, depth aspect %#x\n", cbk ? "yes" : "no", dbk ? "yes" : "no",
+                cbk ? cbk->samples : 0, dbk ? dbk->samples : 0, dbk ? dbk->aspect : 0);
+        return;
+    }
     float sx = 1, sy = 1;
     renderer_texture_scale(gt.color, &sx, &sy);
     // (the scene's part of the image: the viewport of its draws, Dynamic resolution included)
@@ -7713,8 +7732,27 @@ static void gtao_apply(void) {
     uint32_t aw = (uint32_t)lroundf(gtao_vp[0] * sx), ah = (uint32_t)lroundf(gtao_vp[1] * sy);
     if (!aw || aw > w) aw = w;
     if (!ah || ah > h) ah = h;
-    if (aw < 16 || ah < 16) return;
-    TexBackend *dist = gtao_image(0, w, h), *ao0 = gtao_image(1, w, h), *ao1 = gtao_image(2, w, h);
+    if (aw < 16 || ah < 16) {
+        static int nlog;
+        if (getenv("D3_GTAO_LOG") && nlog++ < 5)
+            LOG("[gtao] skipped: scene area %ux%u (images %ux%u, viewport %.0fx%.0f, scale %.3f %.3f)\n", aw, ah, w, h, gtao_vp[0], gtao_vp[1], sx, sy);
+        return;
+    }
+    // (the tester 2026-12-09, 6K / 8K at 40-50 fps: the AO is worked out at most at 4K's size - 1512 scene lines - and
+    // stretched over a bigger picture; at 8K it took half the frame at full size. D3_GTAO_CAP=<lines>, 0: no cap)
+    static int cap = -1;
+    if (cap < 0) cap = getenv("D3_GTAO_CAP") ? atoi(getenv("D3_GTAO_CAP")) : 1512;
+    uint32_t ww = aw, wh = ah;
+    if (cap > 0 && ah > (uint32_t)cap) {
+        float k = (float)cap / (float)ah;
+        ww = (uint32_t)lroundf(aw * k), wh = (uint32_t)cap;
+    }
+    static uint32_t logged_wh;
+    if (wh != logged_wh) {
+        logged_wh = wh;
+        LOG("[gtao] ambient occlusion worked out at %ux%u for a %ux%u scene%s\n", ww, wh, aw, ah, wh < ah ? " (capped, stretched)" : "");
+    }
+    TexBackend *dist = gtao_image(0, ww, wh), *ao0 = gtao_image(1, ww, wh), *ao1 = gtao_image(2, ww, wh);
     if (!dist || !ao0 || !ao1) return;
     // (Video tab: 1 Low = strength 0.6, radius 8 world units; 2 High = 1.0, 14 - the tester 2026-12-04: radius 3 was too faint)
     float strength = g_settings.gtao >= 2 ? 1.0f : 0.6f, radius = g_settings.gtao >= 2 ? 14.0f : 8.0f;
@@ -7727,11 +7765,13 @@ static void gtao_apply(void) {
     VkImageView dv = post_view(dist), a0 = post_view(ao0), a1 = post_view(ao1);
     VkImageView cv = vk_image_view(cbk, VK_IMAGE_VIEW_TYPE_2D, cbk->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     if (!dep || !dv || !a0 || !a1 || !cv) return;
-    float pc[8] = {gt.proj[0], gt.proj[1], gt.proj[2], gt.proj[3], (float)aw, (float)ah, strength, radius};
-    gtao_pass(cb, "gtao_dist.frag", &dep, 1, dv, dist->format, w, h, aw, ah, false, pc);
-    gtao_pass(cb, "gtao_eval.frag", &dv, 1, a0, ao0->format, w, h, aw, ah, false, pc);
+    // (dims = the working size; src = the scene's size and scene pixels per working pixel)
+    float pc[12] = {gt.proj[0], gt.proj[1], gt.proj[2], gt.proj[3], (float)ww, (float)wh, strength, radius,
+                    (float)aw, (float)ah, (float)aw / (float)ww, (float)ah / (float)wh};
+    gtao_pass(cb, "gtao_dist.frag", &dep, 1, dv, dist->format, ww, wh, ww, wh, false, pc);
+    gtao_pass(cb, "gtao_eval.frag", &dv, 1, a0, ao0->format, ww, wh, ww, wh, false, pc);
     VkImageView bl[2] = {a0, dv};
-    gtao_pass(cb, "gtao_blur.frag", bl, 2, a1, ao1->format, w, h, aw, ah, false, pc);
+    gtao_pass(cb, "gtao_blur.frag", bl, 2, a1, ao1->format, ww, wh, ww, wh, false, pc);
     static int show = -1;
     if (show < 0) show = getenv("D3_GTAO_SHOW") != NULL;  // (test: the AO itself instead of the picture)
     gtao_pass(cb, show ? "gtao_show.frag" : "gtao_apply.frag", &a1, 1, cv, cbk->format, cbk->width, cbk->height, aw, ah,

@@ -302,14 +302,14 @@ static const char *builtin_src(const char *name, int *stage) {
     if (!strncmp(name, "gtao_", 5)) {
         *stage = STAGE_FRAGMENT;
 #define GTAO_HEAD "#version 450\n" \
-                  "layout(push_constant) uniform P { vec4 proj; vec4 dims; } pc;\n" \
+                  "layout(push_constant) uniform P { vec4 proj; vec4 dims; vec4 src; } pc;\n" \
                   "layout(location = 0) out vec4 o;\n" \
                   "float gfar() { return pc.proj.w / (1.0 - pc.proj.z); }\n"
         if (!strcmp(name, "gtao_dist.frag"))  // depth -> view distance (R32F)
             return GTAO_HEAD
                    "layout(set = 0, binding = 0) uniform sampler2D dep;\n"
                    "void main() {\n"
-                   "  float d = texelFetch(dep, ivec2(gl_FragCoord.xy), 0).r;\n"
+                   "  float d = texelFetch(dep, ivec2(floor(gl_FragCoord.xy * pc.src.zw)), 0).r;\n"
                    "  o = vec4(clamp(pc.proj.w / min(d - pc.proj.z, -1e-7), 0.0, gfar()));\n"
                    "}\n";
         if (!strcmp(name, "gtao_eval.frag"))  // view distance -> visibility (R8)
@@ -445,14 +445,14 @@ static const char *builtin_src(const char *name, int *stage) {
             return GTAO_HEAD
                    "layout(set = 0, binding = 0) uniform sampler2D aoIn;\n"
                    "void main() {\n"
-                   "  float v = clamp(texelFetch(aoIn, ivec2(gl_FragCoord.xy), 0).r, 0.0, 1.0);\n"
+                   "  float v = clamp(texture(aoIn, gl_FragCoord.xy / pc.src.zw / vec2(textureSize(aoIn, 0))).r, 0.0, 1.0);\n"
                    "  float m = 1.0 - pc.dims.z * (1.0 - v);\n"
                    "  o = vec4(vec3(m), 1.0);\n"
                    "}\n";
         if (!strcmp(name, "gtao_show.frag"))  // (D3_GTAO_SHOW: the visibility as grey)
             return GTAO_HEAD
                    "layout(set = 0, binding = 0) uniform sampler2D aoIn;\n"
-                   "void main() { o = vec4(vec3(texelFetch(aoIn, ivec2(gl_FragCoord.xy), 0).r), 1.0); }\n";
+                   "void main() { o = vec4(vec3(texture(aoIn, gl_FragCoord.xy / pc.src.zw / vec2(textureSize(aoIn, 0))).r), 1.0); }\n";
 #undef GTAO_HEAD
         return NULL;
     }
