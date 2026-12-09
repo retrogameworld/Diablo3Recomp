@@ -23,7 +23,11 @@ The save editor that comes with each release (see [Save editor](#save-editor-d3-
 
 ![D3 Studio Recomp save editor](docs/images/save_editor.png)
 
-## What's new in v1.5.1 (2026-12-09)
+## What's new in v1.5.2 (2026-12-09)
+- 6K and 8K: the edge smoothing (SMAA) runs after the picture is scaled to your screen, a quarter of the work at 8K.
+- (v1.5.1) Everything below.
+
+### v1.5.1 (2026-12-09)
 - 6K and 8K run much faster with Ambient occlusion on (at 8K it took 7.6 ms of each frame on an RTX 5080, now 1.3 ms).
 - The settings window is titled Custom Settings.
 - (v1.5.0) Everything below.

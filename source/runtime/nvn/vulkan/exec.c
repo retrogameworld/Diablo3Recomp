@@ -7448,7 +7448,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt) {
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
 // 3, 4: FSR EASU / RCAS.
 static TexBackend *post_image(int i, uint32_t w, uint32_t h) {
-    static TexBackend img[5];
+    static TexBackend img[6];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h)) {
         vk_views_forget(d);
@@ -7957,6 +7957,12 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     uint32_t cw = (uint32_t)lroundf(b->width * fx), ch = (uint32_t)lroundf(b->height * fy);  // (the contents' size)
     bool fsr = g_settings.upscaler == UPSCALE_FSR1 && (ow > cw + 1 || oh > ch + 1);  // (an upscale only)
     *upscaled = fsr;
+    // (the tester 2026-12-09, 6K / 8K: drawn larger than the window - supersampling - the picture is first scaled down to the
+    // window, sampled as the present would, and SMAA runs on that: a quarter of the pixels at 8K on a 4K screen, the
+    // edges already smoothed by the scaling. D3_SMAA_FULL=1: SMAA at the drawn size, as before)
+    static int smaa_full = -1;
+    if (smaa_full < 0) smaa_full = getenv("D3_SMAA_FULL") != NULL;
+    bool shrink = smaa && !fsr && !smaa_full && ow > 16 && oh > 16 && cw > ow + ow / 4 && ch > oh + oh / 4;
     // Sharpening (Video tab, 0-10): RCAS at that strength after the upscale, or on the image itself when there is no
     // upscale (Diablo III's textures are made for 720p / 1080p: at 1440p / 4K they look soft)
     int sharp = g_settings.sharpen < 0 ? 0 : g_settings.sharpen > 10 ? 10 : g_settings.sharpen;
@@ -7966,17 +7972,27 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();
+    uint32_t sw_ = b->width, sh_ = b->height, scw = cw, sch = ch;  // (SMAA's image and contents size)
+    if (shrink) {
+        TexBackend *d = post_image(5, ow, oh);
+        float pd[8] = {(float)cw / (float)b->width, (float)ch / (float)b->height, 1.0f / (float)ow, 1.0f / (float)oh};
+        VkImageView di[3] = {v};
+        post_pass(cb, "shrink.frag", di, 1, d, pd, false);
+        v = post_view(d);
+        *upscaled = true;  // (the present takes it as the window's size, as FSR's output)
+        sw_ = scw = ow, sh_ = sch = oh;
+    }
     if (smaa) {  // SMAA 1x: luma edges -> blending weights -> neighbourhood blending
-        float w = (float)b->width, h = (float)b->height;
+        float w = (float)sw_, h = (float)sh_;
         float m[8] = {1.0f / w, 1.0f / h, w, h};
-        TexBackend *edges = post_image(0, b->width, b->height), *weights = post_image(1, b->width, b->height);
-        TexBackend *out = post_image(2, b->width, b->height);
+        TexBackend *edges = post_image(0, sw_, sh_), *weights = post_image(1, sw_, sh_);
+        TexBackend *out = post_image(2, sw_, sh_);
         // Dynamic resolution: only the contents' part, and 64 pixels past it (the edge searches reach 2 x 16 pixels, so
         // the contents' pixels never read past it) - the window step's cost then scales with the factor like the game's
-        post_area_w = cw + 64, post_area_h = ch + 64;
+        post_area_w = scw + 64, post_area_h = sch + 64;
         // (g_vk.smaa_stencil, integrated GPUs) the weights only where the edge pass found edges (its shader discards
         // the others), as SMAA's reference integration does with a stencil
-        TexBackend *sten = g_vk.smaa_stencil ? smaa_stencil_image(cb, b->width, b->height) : NULL;
+        TexBackend *sten = g_vk.smaa_stencil ? smaa_stencil_image(cb, sw_, sh_) : NULL;
         VkImageView in[3] = {v};
         post_pass_ex(cb, "smaa_edge.frag", in, 1, edges, m, true, sten, 1);
         VkImageView wi[3] = {post_view(edges), smaa_lut(0), smaa_lut(1)};
@@ -7998,8 +8014,8 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         v = post_view(r);
     }
     if (rcas_only) {  // (same size: RCAS alone)
-        TexBackend *r = post_image(4, b->width, b->height);
-        float pr[8] = {exp2f(-stops), 0, 0, 0, (float)b->width, (float)b->height};
+        TexBackend *r = post_image(4, sw_, sh_);
+        float pr[8] = {exp2f(-stops), 0, 0, 0, (float)sw_, (float)sh_};
         VkImageView ri_[3] = {v};
         post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
         v = post_view(r);
@@ -8009,9 +8025,9 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     {
         static uint32_t piw, pih, pow_, poh;
         static int psm = -1, pfs = -1;
-        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs)
-            LOG("[post] %ux%u%s%s -> %ux%u\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : "", ow, oh);
-        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr;
+        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr + 2 * shrink != pfs)
+            LOG("[post] %ux%u%s%s%s -> %ux%u\n", b->width, b->height, shrink ? " shrink" : "", smaa ? " smaa" : "", fsr ? " fsr1" : "", ow, oh);
+        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr + 2 * shrink;
     }
     return v;
 }

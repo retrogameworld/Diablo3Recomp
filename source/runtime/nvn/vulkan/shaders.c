@@ -538,6 +538,15 @@ static const char *builtin_src(const char *name, int *stage) {
         }
         return src[k];
     }
+    if (!strcmp(name, "shrink.frag")) {  // (exec.c post_process: a supersampled picture to the window size, sampled
+        // as the present samples it - bilinear at each window pixel - before SMAA. pc.a.xy: contents / image, zw: 1 / out)
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() { o = vec4(texture(t, gl_FragCoord.xy * pc.a.zw * pc.a.xy).rgb, 1.0); }\n";
+    }
     // AMD FidelityFX Super Resolution 1 (MIT), EASU: edge-adaptive upscale. a = (in / out scale xy, offset zw),
     // b.xy = input size. 12 taps around the source pixel, direction / edge length from luma, Lanczos-2-like
     // weights stretched along the edge, clamped to the nearest 4 (no ringing).

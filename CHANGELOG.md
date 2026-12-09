@@ -2,14 +2,25 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.5.2 (2026-12-09)
+Faster 6K and 8K edge smoothing.
+
+- **At 6K and 8K (and any size drawn larger than your screen), the picture is first scaled down to your screen and
+  then smoothed (SMAA).** It used to smooth the full 8K picture: four times the pixels on a 4K screen, for the same
+  result, since the scaling already smooths the edges. Colours and sharpness are unchanged.
+
+- No game code rebuild after updating.
+- Also has everything in v1.5.1 below.
+
 ## v1.5.1 (2026-12-09)
 Smoother at 6K and 8K.
 
 Fixes
 - **6K and 8K run much faster with Ambient occlusion on.** The shading was worked out over every drawn pixel: at 8K
   (33 million pixels) it took more than half of each frame, 7.6 ms of 13.7 on an RTX 5080. It is now worked out at
-  4K's size at most and stretched smoothly over the bigger picture: 1.3 ms, and it looks the same. At 4K and below
-  nothing changes.
+  1512 lines at most (2688x1512 at 16:9) and stretched smoothly over the bigger picture: 1.3 ms, and it looks
+  the same. (Corrected: this also applies at 4K on fast graphics cards, which draw the full 3840x2160 there; it
+  looks the same and is faster.)
 - The settings window's title says **Custom Settings** (opened from the game's PC Settings entry or F1), so it isn't
   mixed up with the game's own Options.
 
