@@ -218,7 +218,7 @@ enum { NSITES = sizeof k_sites / sizeof *k_sites };
 
 // the settings as read at start (changes apply after a restart: the game builds its season state once)
 static _Atomic int g_init;
-static int g_season, g_loot, g_cr, g_xp = 1, g_gold = 1, g_mats = 1, g_stash;
+static int g_season, g_loot, g_cr, g_xp = 1, g_gold = 1, g_mats = 1, g_dmg = 1, g_stash;
 static uint32_t g_buffs, g_cheats;
 static float g_move = 1, g_atk = 1;
 static struct { uint64_t addr; uint32_t word; bool gamble; } g_words[NSITES + NXSITES + 16];  // (+ the fixed sites below: 8 today)
@@ -243,6 +243,7 @@ static void init(void) {
         if (g_settings.d3_xp > 1 && g_settings.d3_xp <= 10000) g_xp = g_settings.d3_xp;
         if (g_settings.d3_gold > 1 && g_settings.d3_gold <= 10000) g_gold = g_settings.d3_gold;
         if (g_settings.d3_mats > 1 && g_settings.d3_mats <= 10000) g_mats = g_settings.d3_mats;
+        if (g_settings.d3_dmg > 1 && g_settings.d3_dmg <= 10000) g_dmg = g_settings.d3_dmg;
         if (g_settings.d3_stash > 0 && g_settings.d3_stash <= D3_STASH_MAX) g_stash = g_settings.d3_stash;
         if (!(g_cheats & D3C_CHALLENGE)) g_cheats &= ~D3C_CRFARM;
         if (!g_season) g_cheats &= ~D3C_KEEPSEASON;
@@ -290,11 +291,17 @@ static void init(void) {
             g_words[g_nwords++].gamble = false;
             LOG("[d3mods] full effects in co-op\n");
         }
+        if (g_dmg != 1) {  // Damage Multiplier (GitHub #58): PowerAPI_DoPayload, the C variant at main+0x97f670
+            g_words[g_nwords].addr = MAIN + 0x97f670, g_words[g_nwords].word = 1;  // (d3_gen_patch.py)
+            g_words[g_nwords++].gamble = false;
+        }
         if (g_cheats & D3C_CHALLENGE) cr_load();
-        if (g_season || g_buffs || g_cheats || g_loot || g_move != 1 || g_atk != 1 || g_xp != 1 || g_gold != 1 || g_mats != 1 || g_stash)
+        if (g_season || g_buffs || g_cheats || g_loot || g_move != 1 || g_atk != 1 || g_xp != 1 || g_gold != 1 || g_mats != 1 ||
+            g_dmg != 1 || g_stash)
             LOG("[d3mods] season %d, buffs %#x, cheats %#x (%d code sites), legendary drops %d, speed x%.2f, attack x%.2f, "
-                "experience x%d, gold x%d, materials x%d, stash %d, Challenge Rift %s (GPL-2.0 code from d3hack / Diablo III Mobile)\n",
-                g_season, g_buffs, g_cheats, g_nwords, g_loot, g_move, g_atk, g_xp, g_gold, g_mats, g_stash, g_cr ? "on" : "off");
+                "experience x%d, gold x%d, materials x%d, damage x%d, stash %d, Challenge Rift %s (GPL-2.0 code from d3hack / "
+                "Diablo III Mobile)\n", g_season, g_buffs, g_cheats, g_nwords, g_loot, g_move, g_atk, g_xp, g_gold, g_mats,
+                g_dmg, g_stash, g_cr ? "on" : "off");
     }
     atomic_store_explicit(&g_init, 1, memory_order_release);
 }
@@ -382,7 +389,8 @@ static void enable_god(Cpu *c) {
         uint64_t actor = gcall3(c, F_ACTORGET, LD32(acd + 0x14), 0, 0);
         if (!actor) continue;
         uint32_t aid = LD32(actor);
-        for (int bit = 0; bit < 3; bit++) gcall3(c, F_ACTORFLAG, aid, bit == 2 ? 4 : bit, 1);  // god, easy kill, no collision
+        for (int bit = 0; bit < 3; bit++)  // god, easy kill, no collision (D3_TEST_NO_EASYKILL: a test sees real damage)
+            if (bit != 1 || !getenv("D3_TEST_NO_EASYKILL")) gcall3(c, F_ACTORFLAG, aid, bit == 2 ? 4 : bit, 1);
         for (unsigned i = 0; i < sizeof attrs / sizeof *attrs; i++) gcall3(c, F_ATTRSETI, acd, attrs[i] | 0xfffff000u, 1);
     }
 }
@@ -487,6 +495,55 @@ static void unlock_cosmetics(Cpu *c, uint32_t acd_id, uint64_t player) {
     }
     LOG("[d3mods] cosmetics: %d items looked at, newly learned: %d wings, %d pennants, %d pets, %d portrait frames, "
         "%d transmog looks\n", n, learned[1], learned[2], learned[3], learned[4], tmogs);
+}
+// (GitHub #58) Damage Multiplier: PowerAPI_DoPayload (main+0x97e050) has the hit's damage of each of the 7 damage types
+// at sp+0xdc, after its Easy Kill step, and &tACDTarget in x21; the C variant at main+0x97f670 (just before the game's
+// own "slow kill" debug scaling of the same array) calls this. Damage to anything that is not on the player team
+// (ActorCommonData::IsPlayerTeam, main+0x477ed0) is multiplied: monsters, elites, bosses, destructibles - whoever hit them
+// (heroes, pets, followers). Heroes and their allies take the game's own damage.
+enum { F_ACD_PLAYER_TEAM = 0x477ed0, DP_DAMAGE = 0xdc };
+void d3_mods_damage(Cpu *c) {
+    if (g_dmg == 1 || !c->x[21]) return;
+    Cpu saved = *c;
+    uint32_t mine = (uint32_t)gcall3(c, F_ACD_PLAYER_TEAM, saved.x[21], 0, 0) & 1;
+    *c = saved;
+    float *dmg = (float *)(uintptr_t)(c->sp + DP_DAMAGE), sum = 0;
+    for (int i = 0; i < 7; i++) sum += dmg[i];
+    if (!mine)
+        for (int i = 0; i < 7; i++) dmg[i] *= (float)g_dmg;
+    if (getenv("D3_MODS_LOG")) {
+        static int n, m;
+        if (mine ? m++ < 10 : n++ < 20)
+            LOG("[d3mods] damage x%d: target ACD %#x (%s): %.1f -> %.1f\n", g_dmg, LD32(saved.x[21]),
+                mine ? "player team: kept" : "multiplied", sum, mine ? sum : sum * (float)g_dmg);
+    }
+}
+// D3_TMOG_SCAN=1 (a test): every item of the game's balance data whose look has a transmog group but that
+// ItemCrafting_CanUnlockTransmog(GBID, NULL, FALSE) (main+0x6a2180) refuses - the check ItemGenerateCommon makes when a
+// saved item is loaded (main+0x50150c): such a look is dropped from the item at the next start (GitHub #59)
+enum { F_TMOG_CANUNLOCK = 0x6a2180 };
+static void tmog_scan(Cpu *c, uint64_t player) {
+    static uint64_t list[5];
+    memset(list, 0, sizeof list);
+    list[3] = gcall3(c, F_GBPOOL, 0, 0, 0);
+    list[4] = 1;
+    gcall3(c, F_GBENUM, GB_ITEMS, (uint64_t)(uintptr_t)list, 0);
+    int n = 0, groups = 0, refused = 0;
+    for (uint64_t node = list[0]; node && n < 100000; node = LD64(node + 0x10), n++) {
+        if (LD32(node) != GB_ITEMS) break;
+        uint32_t gbid = LD32(node + 4);
+        t_tmog_raw = true;
+        int32_t slot = (int32_t)gcall3(c, F_TMOG_SLOT, gbid, 0, 0);
+        t_tmog_raw = false;
+        if (slot == -1) continue;
+        groups++;
+        uint32_t cu = (uint32_t)gcall3(c, F_TMOG_CANUNLOCK, gbid, 0, 0) & 1;
+        uint32_t learned = player ? (uint32_t)gcall3(c, F_TMOG_LEARNED, gbid, player, 0) & 1 : 0;
+        if (!cu) refused++;
+        if (!cu || getenv("D3_TMOG_SCAN")[0] == '2')
+            LOG("[tmogscan] %08x group %d keep-at-load %u learned %u\n", gbid, slot, cu, learned);
+    }
+    LOG("[tmogscan] %d items, %d with a transmog group, %d refused by the load check\n", n, groups, refused);
 }
 static int cr_hook(Cpu *c, uint64_t addr);
 enum { PL_LAST_CR_REWARD = 0x98 };  // (Player: the challenge number of the last Challenge Rift reward)
@@ -721,9 +778,14 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
     case MAIN + F_INITWORLD:  // d3hack sInitializeWorld hook: after the world is set up, on the local server
         if (getenv("D3_TEST_RIFT_CLOSE")) g_test_thread = kernel_current_thread_id();  // (the server side: rift_close_test)
         if (getenv("D3_TEST_TOUR")) g_tour_thread = kernel_current_thread_id();  // (the server side: tour_step)
-        if (!(g_cheats & (D3C_GOD | D3C_DBGFLAGS | D3C_COSMETICS)) && !g_stash && !g_settings.d3_amiibo) return 0;
+        if (!(g_cheats & (D3C_GOD | D3C_DBGFLAGS | D3C_COSMETICS)) && !g_stash && !g_settings.d3_amiibo &&
+            !getenv("D3_TMOG_SCAN")) return 0;
         call_orig(c, addr);
         if (gcall3(c, F_SRVLOCAL, 0, 0, 0) & 1 && !(gcall3(c, F_STARTUP, 0, 0, 0) & 1)) {
+            if (getenv("D3_TMOG_SCAN")) {
+                static int scanned;
+                if (!scanned++) tmog_scan(c, gcall3(c, F_PLFIRST, 0, 0, 0));
+            }
             if (g_cheats & D3C_DBGFLAGS) flags_are_fun();
             if (g_cheats & D3C_GOD) enable_god(c);
             if (g_stash) stash_grow(c);
@@ -908,6 +970,16 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
         // a look for an item only from its own group (main+0x6a4f34 and the UI): 3 the main hand (one- and two-handed
         // weapons), 4 the off hand (shields, orbs, quivers...), 0x12 off-hand weapons. Transmog Any Hand Look (GitHub
         // #40): all three are one group. (Transmog Ethereal Items is the variant at main+0x6a4b38: label 0x2f.)
+        static int scan_env = -1, early;
+        if (scan_env < 0) scan_env = getenv("D3_TMOG_SCAN") != NULL;
+        if (scan_env && !t_tmog_raw) {  // (test: the same scan at the first call, e.g. an item's load)
+            if (!early++) {
+                LOG("[tmogscan] early scan (first group question, from %#llx)\n", (unsigned long long)c->x[30]);
+                Cpu saved = *c;
+                tmog_scan(c, 0);
+                *c = saved;
+            }
+        }
         bool hands = cheat(D3C_TMOG_HANDS) && !t_tmog_raw, logit = getenv("D3_MODS_LOG") != NULL;
         if (!hands && !logit) return 0;
         uint32_t gbid = (uint32_t)c->x[0];

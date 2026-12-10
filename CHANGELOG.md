@@ -2,6 +2,16 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.6.0 (2026-12-10)
+Damage Multiplier.
+
+- **Cheats > Damage Multiplier** (Normal, x2 ... x10,000): damage that monsters, elites, bosses and breakable
+  objects take is multiplied, whoever hits them: you, your pets and your followers. Damage you and your allies take
+  stays the game's own. Applies after a restart. (#58)
+
+- After updating, the first start builds the game code again, once (only the changed part: quick).
+- Also has everything in v1.5.2 below.
+
 ## v1.5.2 (2026-12-09)
 Faster 6K and 8K edge smoothing.
 

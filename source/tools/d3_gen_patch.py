@@ -161,6 +161,12 @@ MOD_VARIANTS = {
     0x97f65c: (0x528bf529, [0x528f78e9]),   # easykill: damage to an ACTOR_EASYKILL actor's target 1e15 -> 1.34e18
     0x97f660: (0x72ab0c69, [0x72abb289]),
     0x0bb550: (0xb9404789, [0x52801fe9]),   # reddmg: floating damage number colour -> red
+    0x97f670: (0x39466808, [(1, '{ extern void d3_mods_damage(Cpu *c); d3_mods_damage(c); } '
+                                'c->x[8] = (uint64_t)LD8(c->x[0] + 0x19aull);')]),
+                                             # damage multiplier (GitHub #58): PowerAPI_DoPayload, after Easy Kill and
+                                             #   before the game's slow-kill scaling: the hit's 7 damage values at
+                                             #   sp+0xdc times Damage Multiplier when the target (x21) is not on the
+                                             #   player team (hle/d3_mods.c d3_mods_damage); then the ldrb it replaces
     0x504d78: (0x2a1403e0, [0x12800000]),   # dropany: the "can this item drop" answer -> -1 (any; Staff of Herding ...)
     0x88f92c: (0x340000c8, [0xd503201f]),   # legendchance: Kadala / Kanai legendary roll: the checks -> always
     0x88f934: (0x340009c8, [0xd503201f]),

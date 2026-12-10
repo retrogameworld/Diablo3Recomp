@@ -102,7 +102,7 @@ static uint32_t rules_hash(void) { return lan_test_rules(); }
 // that differ here are not listed (design 5.2; which settings count is the tester's call).
 static uint32_t rules_hash(void) {
     const int v[] = {g_settings.d3_season, (int)g_settings.d3_buffs, g_settings.d3_item_level, g_settings.d3_loot,
-                     g_settings.d3_xp, g_settings.d3_gold, g_settings.d3_mats};
+                     g_settings.d3_xp, g_settings.d3_gold, g_settings.d3_mats, g_settings.d3_dmg};
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)
         for (int b = 0; b < 4; b++) h = (h ^ (uint8_t)((uint32_t)v[i] >> (8 * b))) * 16777619u;

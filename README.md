@@ -23,7 +23,11 @@ The save editor that comes with each release (see [Save editor](#save-editor-d3-
 
 ![D3 Studio Recomp save editor](docs/images/save_editor.png)
 
-## What's new in v1.5.2 (2026-12-09)
+## What's new in v1.6.0 (2026-12-10)
+- Cheats > Damage Multiplier (x2 ... x10,000): monsters take more damage from you, your pets and followers. (#58)
+- (v1.5.2) Everything below.
+
+### v1.5.2 (2026-12-09)
 - 6K and 8K: the edge smoothing (SMAA) runs after the picture is scaled to your screen, a quarter of the work at 8K.
 - (v1.5.1) Everything below.
 
@@ -324,6 +328,8 @@ Cheats:
   season play on as seasonal heroes of the season you pick, instead of being offered Rebirth).
 - **Movement and attack speed:** 100% to 300%.
 - **Experience and gold multipliers:** x2 to x10,000 (gold you pick up).
+- **Damage multiplier:** x2 to x10,000 on the damage monsters take (from you, your pets and followers); you take
+  the game's own damage.
 - **Bigger Stash:** 20 to 400 more slots than a new account's 20, without buying them. The stash never shrinks: the
   space stays on your account when this is set back to Normal. (The bag can't grow: the game has its 60 slots built
   in as a fixed 10 x 6 grid.)
