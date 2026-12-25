@@ -2,6 +2,16 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.12.2 (2026-12-25)
+Walking off after coming back through a town portal.
+
+- **Back from town through your portal,** a Crusader was stuck for about a second: the hero walked on the spot and was pulled
+  back again and again until the arrival animation had ended (it is almost twice as long as the other classes'). You can
+  now walk away as soon as the hero appears. The other classes could be held back for a moment too; that is gone as well.
+  (#76)
+
+- Also has everything in v1.12.1 below.
+
 ## v1.12.1 (2026-12-24)
 Scrolling in the Custom Settings menu.
 

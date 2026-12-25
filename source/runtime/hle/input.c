@@ -1576,6 +1576,21 @@ d3_skip_ticks:;
         int32_t m = dx && dy ? 23170 : 32767;  // diagonals: same speed (32767 / sqrt 2)
         if (dx || dy) lx = dx * m, ly = dy * m;
     }
+    {   // (test, D3_TOUR_HEARTH: the stick held, a quarter turn every 2 s)
+        extern int g_d3_test_stick;
+        if (g_d3_test_stick == 2) {  // (a step up towards the portal the hero came out of, then its button)
+            static uint64_t t0;
+            if (!t0) t0 = SDL_GetTicks();
+            uint64_t t = SDL_GetTicks() - t0;
+            if (t < 250) lx = 0, ly = 23000;
+            else if (t > 600 && t / 200 % 4 == 0) b |= 1ull << BTN_A;
+        }
+        if (g_d3_test_stick == 1) {
+            static const int d[4][2] = {{23000, 23000}, {23000, -23000}, {-23000, -23000}, {-23000, 23000}};
+            int q = (int)(SDL_GetTicks() / 2000 % 4);
+            lx = d[q][0], ly = d[q][1];
+        }
+    }
     stick_walk(0, menu, &lx, &ly);
     {   // door jumps stop Link for a moment before moving him (runtime/hle/doorjump.c): stick + d-pad released
         extern int32_t g_stick_lx, g_stick_ly;  // (what the player holds, before that: doorjump.c reads it)

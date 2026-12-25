@@ -768,6 +768,76 @@ static int rift_close(Cpu *c, uint64_t addr);
 static void rift_close_test(Cpu *c);
 static uint64_t g_test_thread;  // (D3_TEST_RIFT_CLOSE: the thread that sets the world up)
 static void tour_step(Cpu *c, uint64_t addr);
+// D3_LOG_WARP=1 (test, GitHub #76): player 1 on the server and on the client side, a line when a state changes: world,
+// loading, the two "can't move" attributes, hidden, the power in use, the movement message waited for; and the place.
+int g_d3_test_stick;  // (D3_TOUR_HEARTH: 1 the stick held from then on, 2 A tapped until the hero left the world; hle/input.c)
+static float ld_f32(uint64_t a);
+static void warp_log(Cpu *c, int client) {
+    extern uint64_t renderer_present_count(void);
+    static int on = -1;
+    static uint32_t last[2][7];
+    static uint64_t lastf[2];
+    static int busy;
+    if (on < 0) on = getenv("D3_LOG_WARP") != NULL;
+    uint64_t f = renderer_present_count();
+    if (!on || busy || f == lastf[client]) return;
+    lastf[client] = f;
+    if (!client) busy = 1;
+    Cpu saved = *c;
+    uint64_t pl = client ? gcall3(c, 0x520360, 0, 0, 0) : gcall3(c, F_PLFIRST, 0, 0, 0);
+    uint32_t id = pl ? LD32(pl + 4) : 0xffffffffu;
+    uint64_t acd = id != 0xffffffffu ? gcall3(c, F_ACDGET, id, 0, 0) : 0;
+    if (acd) {
+        uint32_t v[7] = {LD32(acd + 0xa0)};
+        static const uint32_t at[4] = {106, 300, 302, 439};
+        for (int i = 0; i < 4; i++) v[i + 1] = (uint32_t)gcall3(c, F_ATTRGETI, acd, at[i] | 0xfffff000u, 0);
+        uint64_t mv = client ? 0 : gcall3(c, 0x4776f0, acd, 0, 0);
+        v[5] = mv ? (uint32_t)gcall3(c, 0x868a90, LD32(mv + 0x1d8), 0, 0) : 0;
+        v[6] = mv ? LD32(mv + 0x244) : 0;
+        const volatile float *pos = (const volatile float *)(uintptr_t)(acd + 0x60);
+        // (the server's time, and the client's own count of ticks: CGame +0x54)
+        uint32_t tick = client ? LD32(LD64(M64(0x114a840) + 0x10) + 0x54) : (uint32_t)gcall3(c, 0x4caf00, 0, 0, 0);
+        if (memcmp(v, last[client], sizeof v))
+            LOG("[warp] f %llu tick %u %s world %#x loading %d immob %d power immob %d hidden %d power %#x ack %d at %.2f %.2f local %d\n",
+                (unsigned long long)f, tick, client ? "cli" : "srv", v[0], v[1], v[2], v[3], v[4], v[5], (int)v[6], pos[0], pos[1],
+                client ? -1 : (int)gcall3(c, 0x7fd4f0, pl, 0, 0));
+        if (!client) {
+            static uint32_t from;
+            if (g_d3_test_stick != 2) from = v[0];
+            else if (v[0] != from) g_d3_test_stick = 1;
+        } else {  // what the client's stick code asks (sPlayerLeftStick 0xcb...): the powers and times in PlayerClientInfo (+0xddb0)
+            static uint32_t lc[10];
+            uint64_t cm = gcall3(c, 0x4776f0, acd, 0, 0);
+            uint32_t w[10] = {(uint32_t)gcall3(c, 0x4a2540, acd, 0, 0), LD32(pl + 0xe890), LD32(pl + 0xe894), LD32(pl + 0xe89c),
+                              LD32(pl + 0xe8a0), LD32(pl + 0xe8a8), LD32(pl + 0xddc4), LD32(pl + 0xddc8), LD32(pl + 0xe8d4),
+                              cm ? LD32(cm + 0x2c) : 0};
+            if (memcmp(w, lc, sizeof w))
+                LOG("[warp] f %llu tick %u input: anim reason %d ends %u, powers: now %#x anim %#x channel %#x walk %#x last %#x, "
+                    "busy until %u, cast at %u, queued %#x, move flags %#x\n", (unsigned long long)f, tick, w[0],
+                    (uint32_t)gcall3(c, 0x4a2b90, acd, 0, 0), w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
+            memcpy(lc, w, sizeof lc);
+            static uint32_t la;
+            uint64_t an = LD64(acd + 0x220), mgr = LD64(M64(0x114ccb8));
+            uint32_t sno = an ? LD32(an + 4) : 0xffffffffu;
+            if (sno != la && sno != 0xffffffffu) {  // (the animation's "earliest interrupt frame", < 0 = none)
+                uint64_t def = gcall3(c, 0x6c3bb0, mgr, sno, 0);
+                if (def) {
+                    uint64_t fr = LD64(def + 0x28) + 0x120;  // (its first permutation)
+                    LOG("[warp] f %llu tick %u player %u animation %#x (reason %u): earliest interrupt frame %.1f\n", (unsigned long long)f,
+                        tick, LD32(pl), sno, w[0], ld_f32(fr));
+                    // (test, D3_TEST_NO_INTERRUPT=1: as if it had none. For every animation the hero plays: the client
+                    // asks all that are loaded in the action layer, so a leftover one can let them walk)
+                    if (getenv("D3_TEST_NO_INTERRUPT") && ld_f32(fr) >= 0.0f) *(volatile float *)(uintptr_t)fr = -1.0f;
+                    gcall3(c, 0x6c3db0, mgr, (uint64_t)(uintptr_t)&def, 0);
+                }
+            }
+            la = sno;
+        }
+        memcpy(last[client], v, sizeof v);
+    }
+    *c = saved;
+    if (!client) busy = 0;
+}
 static uint64_t g_tour_thread;  // (D3_TEST_TOUR: the server thread, set at sInitializeWorld)
 extern uint64_t kernel_current_thread_id(void);
 // (GitHub #31) the console HUD's buff bar: add / refresh a box (main+0x419ec0), a buff's icon (main+0x3b82a0: the power's
@@ -890,12 +960,76 @@ static bool retro_look(void) {  // (Mods > Comfort > Darkening of Tristram Look;
     if (on < 0) on = getenv("D3_RETRO_LOOK") != NULL || (g_settings.d3_extras & D3X_RETRO_LOOK);
     return on;
 }
+// Back through a town portal (GitHub #76): the hero arrives inside the power EXIT_RECALL_PORTAL, hidden and held for
+// 45 ticks. After that two locks can still hold them until the arrival animation is over, 57 ticks from its start, 105
+// for a Crusader (so a full second on the spot):
+// - the client only turns the hero while the animation hasn't passed its "earliest interrupt frame", and some classes'
+//   have none;
+// - the server takes no step (SActorMovement::ClientMove snaps the hero back) until the power is interruptable, which
+//   the animation's interrupt frame decides as well: walking off and being pulled back, again and again.
+// So as soon as the hold is over the power gets its interruptable flag (server, before it handles the clients' messages),
+// and the animation is marked as one that may be broken off (client). D3_NO_PORTAL_FIX=1: the game's own way (tests).
+enum { F_MOVEMENT = 0x4776f0, MOVE_ACTOR = 0x1d8, F_PRIMARY = 0x868940, F_PRIMARY_SNO = 0x868a90, F_POWER = 0x9a0650,
+       POWER_FLAGS = 0x4a0, SNO_EXIT_RECALL_PORTAL = 0x31362, ATTR_POWER_IMMOBILIZED = 302, F_PLBYPAD = 0x520360,
+       ACD_ANIM = 0x220, ANIM_REASON = 0xd8, REASON_POWER = 3, REASON_INTERRUPTABLE = 7, PL_ANIM_POWER = 0xe894 };
+static _Atomic uint32_t g_arrived;  // (a bit per player index: arrived, not held any more, the power still going)
+static bool portal_fix_off(void) {
+    static int off = -1;
+    if (off < 0) off = getenv("D3_NO_PORTAL_FIX") != NULL;
+    return off;
+}
+static bool power_held(Cpu *c, uint64_t acd) {
+    return (int32_t)gcall3(c, F_ATTRGETI, acd, ATTR_POWER_IMMOBILIZED | 0xfffff000u, 0) > 0;
+}
+static void portal_arrival(Cpu *c) {  // (the server's side)
+    static int said;
+    static __thread int busy;
+    if (portal_fix_off() || busy) return;
+    busy = 1;
+    Cpu saved = *c;
+    uint32_t arrived = 0;
+    uint64_t pl = gcall3(c, F_PLFIRST, 0, 0, 0);
+    for (int n = 0; pl && n < 16; n++, pl = gcall3(c, F_PLNEXT, pl, 0, 0)) {
+        uint32_t id = LD32(pl + 4);
+        uint64_t acd = id != 0xffffffffu ? gcall3(c, F_ACDGET, id, 0, 0) : 0;
+        uint64_t mv = acd ? gcall3(c, F_MOVEMENT, acd, 0, 0) : 0;
+        if (!mv || LD32(mv + MOVE_ACTOR) == 0xffffffffu) continue;
+        if ((uint32_t)gcall3(c, F_PRIMARY_SNO, LD32(mv + MOVE_ACTOR), 0, 0) != SNO_EXIT_RECALL_PORTAL) continue;
+        if (power_held(c, acd)) continue;
+        uint32_t pw = (uint32_t)gcall3(c, F_PRIMARY, LD32(mv + MOVE_ACTOR), 0, 0);
+        uint64_t p = pw != 0xffffffffu ? gcall3(c, F_POWER, pw, 0, 0) : 0;
+        if (!p) continue;
+        if (LD32(pl) < 32) arrived |= 1u << LD32(pl);
+        if (LD32(p + POWER_FLAGS) & 1) continue;
+        *(volatile uint32_t *)(uintptr_t)(p + POWER_FLAGS) |= 1;
+        if (!said++) LOG("[d3mods] back through a town portal: the hero may walk on (their arrival animation goes on)\n");
+    }
+    atomic_store(&g_arrived, arrived);
+    *c = saved;
+    busy = 0;
+}
+static void portal_arrival_client(Cpu *c) {  // (every frame, the client's thread)
+    uint32_t arrived = atomic_load(&g_arrived);
+    if (!arrived || portal_fix_off()) return;
+    Cpu saved = *c;
+    for (int n = 0; n < 4; n++) {  // (the players on this PC, by controller)
+        uint64_t pl = gcall3(c, F_PLBYPAD, n, 0, 0);
+        if (!pl) continue;
+        uint32_t id = LD32(pl + 4), i = LD32(pl);
+        if (i >= 32 || !(arrived >> i & 1) || id == 0xffffffffu || LD32(pl + PL_ANIM_POWER) != 0xffffffffu) continue;
+        uint64_t acd = gcall3(c, F_ACDGET, id, 0, 0), an = acd ? LD64(acd + ACD_ANIM) : 0;
+        if (!an || LD32(an + ANIM_REASON) != REASON_POWER || power_held(c, acd)) continue;
+        *(volatile uint32_t *)(uintptr_t)(an + ANIM_REASON) = REASON_INTERRUPTABLE;
+    }
+    *c = saved;
+}
 int d3_mods_fn(Cpu *c, uint64_t addr) {
     if (t_pass == addr) { t_pass = 0; return 0; }  // (call_orig: the game's own function)
     init();
     if (g_test_thread && kernel_current_thread_id() == g_test_thread) rift_close_test(c);
-    if (g_tour_thread && kernel_current_thread_id() == g_tour_thread) tour_step(c, addr);
+    if (g_tour_thread && kernel_current_thread_id() == g_tour_thread) warp_log(c, 0), tour_step(c, addr);
     switch (addr) {
+    case MAIN + 0x961510: portal_arrival(c); return 0;  // (the server handles the clients' messages)
     case MAIN + 0x389d40: {  // Console::RingWrapper::UpdateInput(ring, controller, ...): Controls > Mouse, pointing at a
         extern int d3_mouse_ring(Cpu *c);  // slot picks it (hle/d3_mouse.c; then the game's own, arguments as they were)
         static int idtest = -1;  // (test, GitHub #61: D3_TEST_IDENTIFY=1 - with the inventory's wheel open, an identify
@@ -2134,6 +2268,43 @@ static int tour_portal_test(Cpu *c, uint32_t acd) {
     else LOG("[tour] no portal %d to world %#x here\n", want, to);
     return 1;
 }
+// D3_TOUR_HEARTH=1 (GitHub #76): after the first stop the hero goes to town as by Town Portal; once the
+// hero is in a world with a return portal (gizmo type 12) they use it (HearthPortalUse; =2: by its button), and hold the stick from then on.
+static int tour_hearth(Cpu *c, uint32_t acd) {
+    static int on = -1, used;
+    if (on < 0) on = getenv("D3_TOUR_HEARTH") ? atoi(getenv("D3_TOUR_HEARTH")) : 0;
+    if (!on) return 0;
+    uint64_t pacd = gcall3(c, F_ACDGET, acd, 0, 0);
+    if (!pacd) return 1;
+    uint32_t world = LD32(pacd + ACD_WORLD), wsno = (uint32_t)gcall3(c, F_WORLD_SNO, world, 0, 0);
+    static uint64_t it[2];
+    it[0] = 0xffff, it[1] = 0;
+    for (int k = 0; k < 0x10000; k++) {
+        uint64_t a = gcall3(c, F_ACTOR_NEXT, (uint64_t)(uintptr_t)it, 0, 0);
+        if (!a) break;
+        uint64_t ad = tour_actor_acd(c, a);
+        if (!ad || LD32(ad + ACD_WORLD) != world || LD32(ad + ACD_GIZMO) != 12) continue;
+        if (used++) return 1;
+        LOG("[tour] hearth: portal ACD %#x in world %#x used\n", LD32(ad), wsno);
+        if (on == 2) { g_d3_test_stick = 2; return 1; }  // (by its button, as a player does)
+        gcall3(c, 0x81cb00, ad, pacd, 0);
+        g_d3_test_stick = 1;
+        return 1;
+    }
+    LOG("[tour] hearth: the hero is in world %#x, no return portal here\n", wsno);
+    static int cast;
+    if (!cast++) {  // the way to town: the power the Town Portal cast ends with (built as HearthPortalUse builds its own)
+        static uint32_t d[0x18];
+        memset(d, 0, sizeof d);
+        gcall3(c, 0x667de0, (uint64_t)(uintptr_t)(d + 3), 0, 0);
+        gcall3(c, 0x9a44a0, (uint64_t)(uintptr_t)d, 0, 0);
+        d[0] = acd, d[2] = (uint32_t)gcall3(c, 0x4e5f50, 0x583, 0, 0);
+        c->x[3] = 0;
+        gcall3(c, 0x9a4500, (uint64_t)(uintptr_t)d, 0xffffffffu, 0);
+        LOG("[tour] hearth: to town (power %#x)\n", d[2]);
+    }
+    return 1;
+}
 static void tour_pack(Cpu *c, uint32_t acd, int stop, uint32_t wsno, int level) {  // D3_TOUR_PACK="name[*n],..."
     static char list[512], logb[640];
     const char *e = getenv("D3_TOUR_PACK");
@@ -2513,6 +2684,7 @@ static void tour_step(Cpu *c, uint64_t addr) {
             goto done;
         }
         if (stops >= 1 && tour_portal_test(c, acd)) goto done;
+        if (stops >= 1 && tour_hearth(c, acd)) goto done;
         if (stops >= 1 && tour_worlds(c, acd, &stops)) goto done;
         if ((g_tour_packs || g_tour_rifts) && tour_extra(c, pl, acd, rows, n, ow, &stops)) goto done;
         int w = -1;
@@ -2948,7 +3120,9 @@ void d3_mods_pump(Cpu *c) {
     quit_save_pump(c);
     autosave_pump(c);
     zoom_pump();
+    portal_arrival_client(c);
     stick_log(c);
+    warp_log(c, 1);
     d3_mem_watch();
     if (g_cheats & D3C_AMIIBO) amiibo_cooldown();
     if (!g_season && !g_buffs && !g_cr) return;
