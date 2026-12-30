@@ -25,7 +25,12 @@ The save editor that comes with each release (see [Save editor](#save-editor-d3-
 
 ![D3 Studio Recomp save editor](docs/images/save_editor.png)
 
-## What's new in v1.12.3 (2026-12-30)
+## What's new in v1.12.4 (2026-12-30)
+- Fixed: God Mode didn't work after loading until you entered another area. The same goes for the bigger stash, Unlock All
+  Cosmetics and the amiibo Portal item. (#78)
+- (v1.12.3) Everything below.
+
+### v1.12.3 (2026-12-30)
 - Fixed: a memory leak. After about 25 minutes or more of play, the memory in use kept growing, about 4 GB an hour at
   120 fps. (#77)
 - (v1.12.2) Everything below.

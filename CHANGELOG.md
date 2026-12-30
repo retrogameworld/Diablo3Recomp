@@ -2,6 +2,17 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.12.4 (2026-12-30)
+God Mode right after loading.
+
+- **God Mode works as soon as the hero is in the game.** It was only given when an area was set up, and at the start of a
+  game that happens before the hero is there. So the hero could be hurt until you entered another area. A player who joined
+  a co-op game later had the same problem. (#78)
+- Three more settings waited for the second area in the same way: the bigger stash, Unlock All Cosmetics and the amiibo
+  Portal item. They now work from the first area as well.
+
+- Also has everything in v1.12.3 below.
+
 ## v1.12.3 (2026-12-30)
 The memory that kept growing in long sessions.
 
