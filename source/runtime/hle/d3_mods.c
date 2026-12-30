@@ -524,7 +524,9 @@ static void flags_are_fun(void) {
     f[1] |= 1u << 0xd | 1u << 0x3 | 1u << 0x14 | 1u << 0x16 | 1u << 0x15;  // overkill, crushing blow, floating numbers, class
     f[2] |= 1u << 0x5 | 1u << 0x4 | 1u << 0x0 | 1u << 0x1;  // ancient rolls succeed / primal, no low-health glow, collector's
 }
-// d3hack _lobby.hpp EnableGod: every player's actor
+// d3hack _lobby.hpp EnableGod: every player's actor (late: only the ones that don't have it yet)
+static uint32_t g_god_actor[32];  // (by player index: the actor that got it; a hero can get a new one)
+static bool g_god_late;
 static void enable_god(Cpu *c) {
     static const uint32_t attrs[] = {A_GOD, A_INVULNERABLE, A_ITEMS_INDESTRUCTIBLE, A_IMMUNE_KNOCKBACK, A_IMMUNE_BLIND,
                                      A_IMMUNE_CHARM, A_STUN_IMMUNE, A_FEAR_IMMUNE, A_SLOWDOWN_IMMUNE, A_FREEZE_IMMUNE,
@@ -537,7 +539,12 @@ static void enable_god(Cpu *c) {
         if (!acd) continue;
         uint64_t actor = gcall3(c, F_ACTORGET, LD32(acd + 0x14), 0, 0);
         if (!actor) continue;
-        uint32_t aid = LD32(actor);
+        uint32_t aid = LD32(actor), who = LD32(pl);
+        if (g_god_late && who < 32 && g_god_actor[who] == aid &&
+            (int32_t)gcall3(c, F_ATTRGETI, acd, A_GOD | 0xfffff000u, 0) > 0) continue;
+        if (who < 32) g_god_actor[who] = aid;
+        static int said;
+        if (g_god_late && said++ < 8) LOG("[d3mods] god mode: on for player %u's hero, who came after the world was set up\n", who + 1);
         for (int bit = 0; bit < 3; bit++)  // god, easy kill, no collision (D3_TEST_NO_EASYKILL: a test sees real damage)
             if (bit != 1 || !getenv("D3_TEST_NO_EASYKILL")) gcall3(c, F_ACTORFLAG, aid, bit == 2 ? 4 : bit, 1);
         for (unsigned i = 0; i < sizeof attrs / sizeof *attrs; i++) gcall3(c, F_ATTRSETI, acd, attrs[i] | 0xfffff000u, 1);
@@ -1023,13 +1030,82 @@ static void portal_arrival_client(Cpu *c) {  // (every frame, the client's threa
     }
     *c = saved;
 }
+// Unlock All Cosmetics and the amiibo Portal item: each player's hero once a session, at the first world set up with it
+// in, or once it has been in the game for `wait` calls.
+static void hero_gifts(Cpu *c, int wait) {
+    static uint32_t done[16], came[16];
+    static int ndone, calls[16];
+    if (!(g_cheats & D3C_COSMETICS) && !g_settings.d3_amiibo) return;
+    uint64_t pl = gcall3(c, F_PLFIRST, 0, 0, 0);
+    for (int k = 0; pl && k < 16; k++, pl = gcall3(c, F_PLNEXT, pl, 0, 0)) {
+        uint32_t id = LD32(pl + 4);
+        uint64_t acd = id != 0xffffffffu ? gcall3(c, F_ACDGET, id, 0, 0) : 0;
+        if (!acd) continue;
+        int seen = 0;
+        for (int i = 0; i < ndone; i++) seen |= done[i] == id;
+        if (seen || ndone >= 16) continue;
+        if (wait) {  // (its things are still being loaded at first)
+            if (came[k] != id) came[k] = id, calls[k] = 0;
+            if (!gcall3(c, F_ACTORGET, LD32(acd + 0x14), 0, 0) || ++calls[k] < wait) continue;
+        }
+        done[ndone++] = id;
+        if (g_cheats & D3C_COSMETICS) unlock_cosmetics(c, id, pl);
+        if (g_settings.d3_amiibo) amiibo_portal_give(c, id);
+    }
+}
+// (GitHub #78) When a game starts, its first world is set up before the hero is in it, and a co-op player can join later
+// still: what is given at a world's setup reached them only with the next area. So the server also looks, every time it
+// handles the clients' messages, for a hero that hasn't got it. D3_NO_LATE_HERO=1: as before (tests).
+// D3_LOG_GOD=1: god mode, health and stash size of each hero, a line when one changes. With it D3_TEST_PACK_AT=<frame>:
+// monsters next to player 1's hero (D3_TOUR_PACK's list), where they stand.
+static void tour_pack(Cpu *c, uint32_t acd, int stop, uint32_t wsno, int level);
+enum { F_HP = 0x47a660, F_HP_MAX = 0x47a770 };
+static void late_heroes(Cpu *c) {
+    static __thread int busy;
+    static int off = -1, log = -1;
+    if (off < 0) off = getenv("D3_NO_LATE_HERO") != NULL, log = getenv("D3_LOG_GOD") != NULL;
+    bool gifts = g_cheats & D3C_COSMETICS || g_settings.d3_amiibo;
+    if (busy || (!log && (off || (!(g_cheats & D3C_GOD) && !g_stash && !gifts)))) return;
+    busy = 1;
+    Cpu saved = *c;
+    if (gcall3(c, F_SRVLOCAL, 0, 0, 0) & 1 && !(gcall3(c, F_STARTUP, 0, 0, 0) & 1)) {
+        if (!off) {
+            g_god_late = true;
+            if (g_cheats & D3C_GOD) enable_god(c);
+            g_god_late = false;
+            if (g_stash) stash_grow(c);
+            hero_gifts(c, 120);
+        }
+        uint64_t pl = log ? gcall3(c, F_PLFIRST, 0, 0, 0) : 0;
+        for (int n = 0; pl && n < 4; n++, pl = gcall3(c, F_PLNEXT, pl, 0, 0)) {
+            extern uint64_t renderer_present_count(void);
+            static int32_t last[4][5];
+            uint32_t id = LD32(pl + 4);
+            uint64_t acd = id != 0xffffffffu ? gcall3(c, F_ACDGET, id, 0, 0) : 0;
+            if (!acd) continue;
+            int32_t v[5] = {(int32_t)id, (int32_t)gcall3(c, F_ATTRGETI, acd, A_GOD | 0xfffff000u, 0),
+                            (int32_t)gcall3(c, F_ATTRGETI, acd, A_SHARED_STASH_SLOTS | 0xfffff000u, 0), 0, 0};
+            gcall3(c, F_HP, acd, 0, 0), v[3] = (int32_t)s_get(c, 0);
+            gcall3(c, F_HP_MAX, acd, 0, 0), v[4] = (int32_t)s_get(c, 0);
+            if (memcmp(v, last[n], sizeof v))
+                LOG("[god] f %llu player %u: god %d, health %d of %d, stash %d\n", (unsigned long long)renderer_present_count(),
+                    LD32(pl) + 1, v[1], v[3], v[4], v[2]);
+            memcpy(last[n], v, sizeof v);
+            static long pack = -1;
+            if (pack < 0) pack = getenv("D3_TEST_PACK_AT") ? atol(getenv("D3_TEST_PACK_AT")) : 0;
+            if (pack && !n && (long)renderer_present_count() >= pack) pack = 0, tour_pack(c, id, 0, 0, 0);
+        }
+    }
+    *c = saved;
+    busy = 0;
+}
 int d3_mods_fn(Cpu *c, uint64_t addr) {
     if (t_pass == addr) { t_pass = 0; return 0; }  // (call_orig: the game's own function)
     init();
     if (g_test_thread && kernel_current_thread_id() == g_test_thread) rift_close_test(c);
     if (g_tour_thread && kernel_current_thread_id() == g_tour_thread) warp_log(c, 0), tour_step(c, addr);
     switch (addr) {
-    case MAIN + 0x961510: portal_arrival(c); return 0;  // (the server handles the clients' messages)
+    case MAIN + 0x961510: late_heroes(c), portal_arrival(c); return 0;  // (the server handles the clients' messages)
     case MAIN + 0x389d40: {  // Console::RingWrapper::UpdateInput(ring, controller, ...): Controls > Mouse, pointing at a
         extern int d3_mouse_ring(Cpu *c);  // slot picks it (hle/d3_mouse.c; then the game's own, arguments as they were)
         static int idtest = -1;  // (test, GitHub #61: D3_TEST_IDENTIFY=1 - with the inventory's wheel open, an identify
@@ -1219,23 +1295,9 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
                 if (!scanned++) tmog_scan(c, gcall3(c, F_PLFIRST, 0, 0, 0));
             }
             if (g_cheats & D3C_DBGFLAGS) flags_are_fun();
-            if (g_cheats & D3C_GOD) enable_god(c);
+            if (g_cheats & D3C_GOD) enable_god(c);  // (heroes who aren't in it yet: late_heroes)
             if (g_stash) stash_grow(c);
-            if (g_cheats & D3C_COSMETICS || g_settings.d3_amiibo) {  // (each player's hero once a session: the first
-                static uint32_t done[16];                               //  world it is in)
-                static int ndone;
-                uint64_t pl = gcall3(c, F_PLFIRST, 0, 0, 0);
-                for (int k = 0; pl && k < 16; k++, pl = gcall3(c, F_PLNEXT, pl, 0, 0)) {
-                    uint32_t id = LD32(pl + 4);
-                    if (id == 0xffffffffu || !gcall3(c, F_ACDGET, id, 0, 0)) continue;
-                    int seen = 0;
-                    for (int i = 0; i < ndone; i++) seen |= done[i] == id;
-                    if (seen || ndone >= 16) continue;
-                    done[ndone++] = id;
-                    if (g_cheats & D3C_COSMETICS) unlock_cosmetics(c, id, pl);
-                    if (g_settings.d3_amiibo) amiibo_portal_give(c, id);
-                }
-            }
+            hero_gifts(c, 0);
             if (getenv("D3_TEST_LOOK")) test_look(c);
             static int n;
             if (n++ < 4)
