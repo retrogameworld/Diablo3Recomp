@@ -1078,11 +1078,11 @@ static void skip_note(int why, bool compute) {
 }
 // Separate programs per stage (Diablo III): the game binds a vertex-only program and a fragment-only program with
 // nvnCommandBufferBindProgram(program, stage bits), each replacing just those stages of what is bound. Link's
-// Awakening always bound one program with every stage. The stages bound together are merged into one NvnProgram,
-// kept for good per combination (the backend caches pipelines by program), so a later draw finds the same object.
-#define SEP_CACHE 4096
-static struct { uint64_t code[6]; NvnProgram *p; } sep_cache[SEP_CACHE];
-static int sep_n;
+// Awakening always bound one program with every stage. The stages bound together are merged into one NvnProgram, the
+// same object each time: only st.program points at it, and everything made for a program (get_program, compute_program)
+// is found by its stages' code addresses, not by this pointer. (Until v1.12.2 each combination was allocated and kept in
+// a table of 4096. New areas bring programs at new addresses, so after about 25 minutes of rifts it was full, and every
+// bind of a newer combination allocated 256 bytes for good: 4 GB an hour at 120 fps. GitHub #77.)
 static const NvnProgram *sep_bound[6];  // the program bound for each stage (render thread only)
 static NvnProgram *bind_program_stages(NvnProgram *p, uint32_t bits) {
     if (!p) return NULL;
@@ -1092,40 +1092,16 @@ static NvnProgram *bind_program_stages(NvnProgram *p, uint32_t bits) {
     }
     for (int i = 0; i < 6; i++)
         if (bits & (1u << i)) sep_bound[i] = p;
-    uint64_t code[6];
-    for (int i = 0; i < 6; i++) {
+    static NvnProgram m;
+    memset(&m, 0, sizeof m);
+    bool compute = bits & 0x20;  // (only its own stage matters then)
+    for (int i = compute ? 5 : 0; i < (compute ? 6 : 5); i++) {
         const NvnProgram *q = sep_bound[i];
-        code[i] = q && (q->stage_mask & (1u << i)) ? q->stages[i].code_addr : 0;
+        if (!q || !(q->stage_mask & (1u << i)) || !q->stages[i].code_addr) continue;
+        m.stages[i] = q->stages[i];
+        m.stage_mask |= 1u << i;
     }
-    if (bits & 0x20) {  // compute: only its own stage matters
-        for (int i = 0; i < 5; i++) code[i] = 0;
-    } else {
-        code[5] = 0;
-    }
-    for (int i = 0; i < sep_n; i++)
-        if (!memcmp(sep_cache[i].code, code, sizeof code)) return sep_cache[i].p;
-    NvnProgram *m = calloc(1, sizeof *m);
-    if (!m) {  // (GitHub #47: the PC's memory ran out after a long session - this crashed; now the draws skip and it says so)
-        static int warned;
-        if (!warned++) {
-            extern void vk_log_out_of_memory(const char *where);
-            vk_log_out_of_memory("separate-stage program");
-        }
-        return NULL;
-    }
-    for (int i = 0; i < 6; i++) {
-        if (!code[i]) continue;
-        m->stages[i] = sep_bound[i]->stages[i];
-        m->stage_mask |= 1u << i;
-    }
-    if (sep_n < SEP_CACHE) {
-        memcpy(sep_cache[sep_n].code, code, sizeof code);
-        sep_cache[sep_n++].p = m;
-    } else {
-        static int warned;
-        if (!warned++) LOG("[nvn] more than %d separate-stage program combinations: not cached\n", SEP_CACHE);
-    }
-    return m;
+    return &m;
 }
 
 #define SKIP(why) do { stat_skipped++; if (log_skips) skip_note(why, false); } while (0)
@@ -2174,14 +2150,17 @@ static void prep_put(PrepEnt **t, size_t *cap, size_t *n, uint64_t key, void *ob
     if (*n * 2 >= *cap) {
         size_t nc = *cap ? *cap * 2 : 1024;
         PrepEnt *nt = calloc(nc, sizeof *nt);
-        for (size_t i = 0; i < *cap; i++)
+        if (!nt && *n + 1 >= *cap) return;  // (out of memory and no free place left: not kept)
+        for (size_t i = 0; nt && i < *cap; i++)
             if ((*t)[i].key) {
                 size_t j = (*t)[i].key & (nc - 1);
                 while (nt[j].key) j = (j + 1) & (nc - 1);
                 nt[j] = (*t)[i];
             }
-        free(*t);
-        *t = nt, *cap = nc;
+        if (nt) {
+            free(*t);
+            *t = nt, *cap = nc;
+        }
     }
     size_t j = key & (*cap - 1);
     while ((*t)[j].key && (*t)[j].key != key) j = (j + 1) & (*cap - 1);
@@ -2202,8 +2181,16 @@ static uint64_t prog_content_key(uint64_t vh, uint64_t fh, const ShaderKey *vkey
     return h;
 }
 
-#define PROG_TAB 4096
-static struct { uint64_t key; Prog *prog; } prog_tab[PROG_TAB];
+// The programs / pipelines by code address + keys (render thread only). They grow: with a fixed size (4096 / 8192 until
+// v1.12.2) the search never ended once every place was taken.
+static PrepEnt *prog_tab, *pipe_tab;
+static size_t prog_tab_cap, prog_tab_n, pipe_tab_cap, pipe_tab_n;
+static void addr_tab_put(PrepEnt **t, size_t *cap, size_t *n, uint64_t key, void *obj, const char *what) {
+    size_t was = *cap;
+    prep_put(t, cap, n, key, obj);
+    if (was && *cap != was) LOG("[nvn] table of %s: %zu in use, now %zu places\n", what, *n, *cap);
+}
+#define ADDR_PUT(tab, key, obj, what) addr_tab_put(&tab, &tab##_cap, &tab##_n, key, obj, what)
 
 static void prog_fp_check(Prog *p, NvnProgram *np) {  // (the lookups below are by code address: shader_prep.h)
     shader_fp_check(&p->fp[0], &np->stages[0], "vs");
@@ -2263,11 +2250,10 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= vb[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
     if (!h) h = 1;
-    uint32_t slot = (uint32_t)(h ^ (h >> 31)) & (PROG_TAB - 1);
-    while (prog_tab[slot].key && prog_tab[slot].key != h) slot = (slot + 1) & (PROG_TAB - 1);
-    if (prog_tab[slot].key) {
-        prog_fp_check(prog_tab[slot].prog, np);
-        return prog_tab[slot].prog;
+    Prog *known = prep_get(prog_tab, prog_tab_cap, h);
+    if (known) {
+        prog_fp_check(known, np);
+        return known;
     }
     uint64_t th[2] = {0, 0};
     {   // prepared before the game (the same code and keys)
@@ -2276,8 +2262,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
         Prog *pp = vh && fh && prep_progs_n ? PREP_GET(prep_progs, ck) : NULL;
         if (shader_times_on()) times_first_draw(vh, fh, pp);
         if (pp) {
-            prog_tab[slot].key = h;
-            prog_tab[slot].prog = pp;
+            ADDR_PUT(prog_tab, h, pp, "programs");
             prog_fp_check(pp, np);
             return pp;
         }
@@ -2287,8 +2272,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     Prog *p = calloc(1, sizeof *p);
     p->th[0] = th[0], p->th[1] = th[1];
     prog_fp_check(p, np);  // (takes the fingerprint)
-    prog_tab[slot].key = h;
-    prog_tab[slot].prog = p;
+    ADDR_PUT(prog_tab, h, p, "programs");
     for (int i = 0; i < 2; i++) {
         p->code[i] = np->stages[i].code_addr;
         p->cmax[i] = np->stages[i].const_offset ? np->stages[i].const_offset : 0x10000;
@@ -2507,8 +2491,6 @@ struct PipeMemo {
     Pipe *pp;
     VtxLayout vl;  // the layout pipe_key_fill made from these inputs (dynamic vertex input leaves it out of pp's key)
 };
-#define PIPE_TAB 8192
-static struct { uint64_t key; Pipe *pipe; } pipe_tab[PIPE_TAB];
 
 // 8 bytes a step (PipeKey is ~700 bytes, hashed per draw); in-memory tables only - hmix values are compared with
 // stored constants (fragment-shader hashes) and must not change.
@@ -5152,8 +5134,9 @@ static int g_cs_n;  // (compute program table below)
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
-    memset(prog_tab, 0, sizeof prog_tab);
-    memset(pipe_tab, 0, sizeof pipe_tab);
+    free(prog_tab); free(pipe_tab);
+    prog_tab = pipe_tab = NULL;
+    prog_tab_cap = prog_tab_n = pipe_tab_cap = pipe_tab_n = 0;
     key_gen++;  // (the key memo: the tables' answers are gone)
     ds_gen++;   // (set reuse: the heap import below is destroyed at once)
     g_cs_n = 0;
@@ -6374,9 +6357,7 @@ static void draw_(CmdRec *r, bool indexed) {
         pipe_key_fill(&k, pr, &in, pass_color, pass_ncolor, pass_depth, pass_stencil, pass_samples, &vl);
         uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
         if (!ph) ph = 1;
-        uint32_t pslot = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
-        while (pipe_tab[pslot].key && pipe_tab[pslot].key != ph) pslot = (pslot + 1) & (PIPE_TAB - 1);
-        pp = pipe_tab[pslot].pipe;
+        pp = prep_get(pipe_tab, pipe_tab_cap, ph);
         if (!pp) {
             if (shader_rec_recording()) {
                 ShaderRec rec;
@@ -6399,8 +6380,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 pp->k = k;
                 run_job(build_pipeline, pp);
             }
-            pipe_tab[pslot].key = ph;
-            pipe_tab[pslot].pipe = pp;
+            ADDR_PUT(pipe_tab, ph, pp, "pipelines");
         }
         if (pm) {
             pm->gen = key_gen; pm->ncolor = pass_ncolor; pm->samples = pass_samples; pm->depth = pass_depth; pm->stencil = pass_stencil;

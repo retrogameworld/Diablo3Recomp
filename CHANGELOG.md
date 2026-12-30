@@ -2,6 +2,18 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.12.3 (2026-12-30)
+The memory that kept growing in long sessions.
+
+- **Memory leak fixed:** each new area brings its own shaders, and the game kept a list of the vertex and pixel shader pairs
+  it had drawn with. The list had room for 4096 pairs. In a long session (about 25 minutes in the report) it was full, and
+  from then on every use of a newer pair took a little memory that was never given back: about 4 GB an hour at 120 fps,
+  even standing still. The list is gone, nothing is taken per draw any more. (#77)
+- Two more lists (shader programs and pipelines) had a fixed size too. The game would have frozen had one ever filled up.
+  They now grow when needed.
+
+- Also has everything in v1.12.2 below.
+
 ## v1.12.2 (2026-12-25)
 Walking off after coming back through a town portal.
 
