@@ -2,6 +2,23 @@
 
 What changed in each release of Diablo III Recomp (Windows). The newest is at the top.
 
+## v1.12.5 (2026-12-31)
+Settings that broke something in certain combinations, found by testing many of them together.
+
+- **Keep Heroes Across Seasons no longer hangs on the loading screen.** With an Offline Season and a seasonal hero of an older
+  season, the loading screen never ended. The hero now loads, with the season's own stash and Paragon levels. The hero's
+  normal stash and Paragon are not touched. Paragon points the hero had already spent count again from the season's first
+  Paragon level on.
+- **Socket Any Gem Anywhere can be turned off again safely.** A gem in an item where it normally doesn't belong was taken out
+  of that item the next time the hero loaded. It now stays in its socket. With the setting on, an item without a free socket
+  also no longer counts as having one.
+- **Auto Pickup leaves alone what you drop.** An item you dropped yourself jumped back into the bag as soon as you moved. It
+  now stays on the ground, and you can still pick it up by hand.
+- Gold Multiplier and Materials Multiplier only count what you really pick up or earn, not what a hero gets back from its
+  save or from a trade. (A precaution: no save in the tests was affected.)
+
+- Also has everything in v1.12.4 below.
+
 ## v1.12.4 (2026-12-30)
 God Mode right after loading.
 

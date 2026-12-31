@@ -119,7 +119,8 @@ static const struct { const char *label, *desc; } k_cheats[D3_CHEAT_COUNT] = {
     {"Unlimited Challenge Rift Rewards", "Every Challenge Rift you beat in time earns its reward cache, not only the "
                                          "first one each week. Needs Challenge Rift Offline."},
     {"Keep Heroes Across Seasons", "Seasonal heroes of an earlier season play on as seasonal heroes of the Offline "
-                                   "Season chosen above (Play Hero, the seasonal stash) instead of being offered Rebirth. "
+                                   "Season chosen above (Play Hero, with the season's own stash and Paragon levels) instead of "
+                                   "being offered Rebirth. "
                                    "They keep their old season: with this off they are offered Rebirth again."},
     {"No amiibo Cooldown", "The amiibo Portal works again at once, not once a day (both the Loot Goblin and the "
                            "other amiibo)."},
@@ -339,8 +340,10 @@ static bool gamble_roll(void) {
 }
 // The generated code's instruction variants (tools/gen.py, d3_gen_patch.py MOD_VARIANTS): the word to run instead, 0 = the
 // game's own instruction.
+static uint32_t gem_word(uint64_t addr);
 uint32_t d3_mods_word(uint64_t addr) {
     init();
+    if (addr == MAIN + 0x4fa01c || addr == MAIN + 0x4fa024) return gem_word(addr);
     for (int i = 0; i < g_nwords; i++)
         if (g_words[i].addr == addr) return g_words[i].gamble && !gamble_roll() ? 0 : g_words[i].word;
     return 0;
@@ -514,6 +517,34 @@ static int equip_slot_check(Cpu *c, uint64_t addr) {
             ok ? "allowed" : "refused");
     }
     return 1;
+}
+
+// ItemCanSocketInto(gem, item) (main+0x4f9ff0), its two instruction variants: "5 = yes" without the game's rules (which gem
+// goes into which item, level, one of each legendary gem). Two things the plain variant got wrong:
+// - it also said yes for an item with no free socket. Now only for a real gem and an item that has one; else the game's
+//   own answer.
+// - with Socket Any Gem Anywhere turned off since, a hero's gem in an item it doesn't belong to was refused at the load:
+//   it went to the backpack, and was gone when that was full. As with Equip In Any Slot (GitHub #72), a saved gem always goes
+//   back into its item while a hero loads (ActorInventorySocketItem main+0x493bb0 called by sRestoreItem).
+static uint32_t gem_word(uint64_t addr) {
+    static __thread bool yes;
+    if (addr == MAIN + 0x4fa024) return yes ? 0x14000028 : 0;
+    yes = false;
+    Cpu *c = kernel_current_cpu();
+    if (!c || !(uint32_t)c->x[0] || LD32(c->x[19] + 0x38) != 2) return 0;
+    bool any = (g_cheats & D3C_ANYGEM) != 0;
+    if (!any) {
+        uint64_t fp = c->x[29];
+        if (LD64(fp + 8) != MAIN + 0x493bec || getenv("D3_NO_GEM_FIX")) return 0;
+        uint64_t lr = LD64(LD64(fp) + 8);
+        if (lr != MAIN + 0x492b9c && lr != MAIN + 0x492c04) return 0;
+    }
+    Cpu saved = *c;
+    uint64_t item = c->x[19];
+    int32_t sockets = (int32_t)gcall3(c, F_ATTRGETI, item, 0xfffff187u, 0), used = (int32_t)gcall3(c, F_ATTRGETI, item, 0xfffff188u, 0);
+    *c = saved;
+    yes = used < sockets;
+    return yes ? 0x528000b9 : 0;
 }
 
 // d3hack _lobby.hpp FlagsAreFun
@@ -1030,25 +1061,32 @@ static void portal_arrival_client(Cpu *c) {  // (every frame, the client's threa
     }
     *c = saved;
 }
-// Unlock All Cosmetics and the amiibo Portal item: each player's hero once a session, at the first world set up with it
-// in, or once it has been in the game for `wait` calls.
+// Unlock All Cosmetics and the amiibo Portal item: each player's hero once a game, at the first world set up with it
+// in, or once it has been in the game for `wait` calls. A new game (its first world is set up before any hero is in it)
+// starts over: its heroes can have the numbers of the last game's (another hero chosen after Leave Game got nothing).
 static void hero_gifts(Cpu *c, int wait) {
     static uint32_t done[16], came[16];
     static int ndone, calls[16];
     if (!(g_cheats & D3C_COSMETICS) && !g_settings.d3_amiibo) return;
     uint64_t pl = gcall3(c, F_PLFIRST, 0, 0, 0);
+    if (!pl && !wait && !getenv("D3_NO_GIFT_FIX")) {
+        ndone = 0;
+        memset(came, 0, sizeof came), memset(calls, 0, sizeof calls);
+        return;
+    }
     for (int k = 0; pl && k < 16; k++, pl = gcall3(c, F_PLNEXT, pl, 0, 0)) {
         uint32_t id = LD32(pl + 4);
         uint64_t acd = id != 0xffffffffu ? gcall3(c, F_ACDGET, id, 0, 0) : 0;
         if (!acd) continue;
         int seen = 0;
-        for (int i = 0; i < ndone; i++) seen |= done[i] == id;
-        if (seen || ndone >= 16) continue;
+        for (int i = 0; i < ndone && i < 16; i++) seen |= done[i] == id;
+        if (seen) continue;
         if (wait) {  // (its things are still being loaded at first)
             if (came[k] != id) came[k] = id, calls[k] = 0;
             if (!gcall3(c, F_ACTORGET, LD32(acd + 0x14), 0, 0) || ++calls[k] < wait) continue;
         }
-        done[ndone++] = id;
+        LOG("[d3mods] player %u's hero %#x: gifts\n", LD32(pl) + 1, id);
+        done[ndone++ % 16] = id;
         if (g_cheats & D3C_COSMETICS) unlock_cosmetics(c, id, pl);
         if (g_settings.d3_amiibo) amiibo_portal_give(c, id);
     }
@@ -1060,6 +1098,83 @@ static void hero_gifts(Cpu *c, int wait) {
 // monsters next to player 1's hero (D3_TOUR_PACK's list), where they stand.
 static void tour_pack(Cpu *c, uint32_t acd, int stop, uint32_t wsno, int level);
 enum { F_HP = 0x47a660, F_HP_MAX = 0x47a770 };
+// D3_TEST_SOCKET=<frame>[:<gem name>[:<slot>]] (with D3_LOG_GOD=1): player 1's equipment: sockets, used, the gems' GBIDs; with a
+// name that gem is made and put into the first item with a free socket (or slot's: its socket count is raised for that)
+static void socket_list(Cpu *c, uint32_t id, const char *when) {
+    static uint32_t loc[4], in[4];
+    for (uint32_t slot = 1; slot <= 13; slot++) {
+        loc[0] = id, loc[1] = slot, loc[2] = loc[3] = 0;
+        uint32_t item = (uint32_t)gcall3(c, F_ITEM_IN_SLOT, (uint64_t)(uintptr_t)loc, 0, 0);
+        uint64_t a = item == 0xffffffffu ? 0 : gcall3(c, F_ACDGET, item, 0, 0);
+        if (!a) continue;
+        int n = (int32_t)gcall3(c, F_ATTRGETI, a, 0xfffff187u, 0), u = (int32_t)gcall3(c, F_ATTRGETI, a, 0xfffff188u, 0);
+        char t[80] = "";
+        for (uint32_t k = 0; k < 4 && (int)k < n; k++) {  // (an item without sockets has no such place: the game stops)
+            in[0] = item, in[1] = 0x14, in[2] = 0, in[3] = k;
+            uint32_t g = (uint32_t)gcall3(c, F_ITEM_IN_SLOT, (uint64_t)(uintptr_t)in, 0, 0);
+            uint64_t ga = g == 0xffffffffu ? 0 : gcall3(c, F_ACDGET, g, 0, 0);
+            if (ga) snprintf(t + strlen(t), sizeof t - strlen(t), " %#x", LD32(ga + 0x3c));
+        }
+        LOG("[sockettest] %s: slot %u item %#x: %d sockets, %d used:%s\n", when, slot, LD32(a + 0x3c), n, u, t);
+    }
+}
+static void socket_test(Cpu *c, uint32_t id) {
+    extern uint64_t renderer_present_count(void);
+    static int done;
+    static char name[64];
+    const char *e = getenv("D3_TEST_SOCKET"), *p = strchr(e, ':');
+    if (done || (long)renderer_present_count() < atol(e)) return;
+    done = 1;
+    socket_list(c, id, "before");
+    if (!p) return;
+    snprintf(name, sizeof name, "%s", p + 1);
+    uint32_t want = 0;
+    char *q = strchr(name, ':');
+    if (q) *q = 0, want = (uint32_t)atoi(q + 1);
+    static uint32_t h[2], loc[4];
+    h[0] = 2, h[1] = (uint32_t)gcall3(c, 0x4d2940, (uint64_t)(uintptr_t)name, 0, 0);
+    uint32_t gem = (uint32_t)gcall3(c, F_QUICK_ITEM, (uint64_t)(uintptr_t)h, 1, 0);
+    uint64_t ga = gem == 0xffffffffu ? 0 : gcall3(c, F_ACDGET, gem, 0, 0);
+    if (!ga) { LOG("[sockettest] no gem \"%s\" (%#x)\n", name, h[1]); return; }
+    for (uint32_t slot = want ? want : 1; slot <= (want ? want : 13); slot++) {
+        loc[0] = id, loc[1] = slot, loc[2] = loc[3] = 0;
+        uint32_t item = (uint32_t)gcall3(c, F_ITEM_IN_SLOT, (uint64_t)(uintptr_t)loc, 0, 0);
+        uint64_t a = item == 0xffffffffu ? 0 : gcall3(c, F_ACDGET, item, 0, 0);
+        if (!a) continue;
+        int n = (int32_t)gcall3(c, F_ATTRGETI, a, 0xfffff187u, 0), u = (int32_t)gcall3(c, F_ATTRGETI, a, 0xfffff188u, 0);
+        if (u >= n && !want) continue;
+        static uint32_t at[2];
+        at[0] = 0, at[1] = (uint32_t)u;
+        uint32_t can = (uint32_t)gcall3(c, 0x4f9ff0, ga, a, 0);
+        c->x[3] = 0;
+        uint32_t ok = (uint32_t)gcall3(c, 0x493bb0, ga, a, (uint64_t)(uintptr_t)at);
+        LOG("[sockettest] \"%s\" %#x into slot %u (%d of %d used): rule says %u (5 = yes), put in %u\n", name, h[1], slot, u, n, can, ok);
+        break;
+    }
+    socket_list(c, id, "after");
+}
+// D3_TEST_DROP_AT=<frame> (with D3_LOG_GOD=1): player 1 drops the helm (sDropItem), then a line whenever its place
+// changes: slot -1 = on the ground, 0 = back in the bag
+static void drop_test(Cpu *c, uint32_t id, uint64_t acd) {
+    extern uint64_t renderer_present_count(void);
+    static uint32_t item = 0xffffffffu, loc[4];
+    static int last = -99, state;
+    if (state == 2 || (long)renderer_present_count() < atol(getenv("D3_TEST_DROP_AT"))) return;
+    if (!state) {
+        state = 1;
+        loc[0] = id, loc[1] = 1, loc[2] = loc[3] = 0;
+        item = (uint32_t)gcall3(c, F_ITEM_IN_SLOT, (uint64_t)(uintptr_t)loc, 0, 0);
+        uint64_t iacd = item == 0xffffffffu ? 0 : gcall3(c, F_ACDGET, item, 0, 0);
+        LOG("[droptest] helm %#x%s\n", item, iacd ? "" : ": none");
+        if (!iacd) { state = 2; return; }
+        gcall3(c, 0x495d80, acd, iacd, 0);
+    }
+    uint64_t iacd = gcall3(c, F_ACDGET, item, 0, 0);
+    int slot = iacd ? (int32_t)(uint32_t)gcall3(c, 0x478d80, iacd, 0, 0) : -2;
+    if (slot != last) LOG("[droptest] f %llu: slot %d, no auto pickup %u\n", (unsigned long long)renderer_present_count(), slot,
+                          iacd ? (uint32_t)gcall3(c, F_ATTRGETI, iacd, 0xfffff071u, 0) : 0u);
+    last = slot;
+}
 static void late_heroes(Cpu *c) {
     static __thread int busy;
     static int off = -1, log = -1;
@@ -1090,10 +1205,22 @@ static void late_heroes(Cpu *c) {
             if (memcmp(v, last[n], sizeof v))
                 LOG("[god] f %llu player %u: god %d, health %d of %d, stash %d\n", (unsigned long long)renderer_present_count(),
                     LD32(pl) + 1, v[1], v[3], v[4], v[2]);
+            if (getenv("D3_TEST_ATTRS") && !n && v[4] != last[n][4]) {  // (player 1: what else changed with the most health)
+                static int32_t was[0x600];
+                static int seen;
+                for (uint32_t k = 0; k < 0x600; k++) {
+                    int32_t now = (int32_t)gcall3(c, F_ATTRGETI, acd, k | 0xfffff000u, 0);
+                    if (seen ? now != was[k] : k < 0x60 && now) LOG("[attrs] %#x: %d -> %d\n", k, seen ? was[k] : 0, now);
+                    was[k] = now;
+                }
+                seen = 1;
+            }
             memcpy(last[n], v, sizeof v);
             static long pack = -1;
             if (pack < 0) pack = getenv("D3_TEST_PACK_AT") ? atol(getenv("D3_TEST_PACK_AT")) : 0;
             if (pack && !n && (long)renderer_present_count() >= pack) pack = 0, tour_pack(c, id, 0, 0, 0);
+            if (getenv("D3_TEST_DROP_AT") && !n) drop_test(c, id, acd);
+            if (getenv("D3_TEST_SOCKET") && !n) socket_test(c, id);
         }
     }
     *c = saved;
@@ -1315,6 +1442,12 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
     case 0x700005ff00ull:  // IsSeasonsInitialized -> 1 (d3hack PatchDynamicSeasonal)
     case 0x70001b0600ull:  // the mailbox's lobby check -> 1 (a hero's items come by mail when its season is swapped)
         if (!g_season) return 0;
+        // Keep Heroes Across Seasons: IsActiveSeason(season, account) (main+0x1bd360, the hero's season in w19) compares
+        // it with the current one right after this. The game was started as seasonal (main+0x1bd07c), but this still said
+        // no for a hero of an older season: the hero got the normal account's part, and the server refused to load a hero
+        // whose part doesn't fit a seasonal game - the loading screen never ended.
+        if (addr == 0x700005ff00ull && c->x[30] == MAIN + 0x1bd37c && cheat(D3C_KEEPSEASON) && !getenv("D3_NO_SEASON_FIX"))
+            c->x[19] = (uint32_t)g_season;
         c->x[0] = 1;
         return 1;
     case 0x70001bf5f0ull:  // ValidateHeroForPartyMember -> 0, no error
@@ -1345,6 +1478,15 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
             *c = saved;
             c->x[0] = yes;
             return 1;
+        }
+        // (an item the player dropped has the game's "no auto pickup" attribute, set by ACDInventoryDrop: it stays on the
+        // ground, and can be picked up by hand - with a yes here it jumped back into the bag at once)
+        if (!getenv("D3_NO_DROP_FIX")) {
+            uint64_t acd = c->x[0];
+            Cpu saved = *c;
+            uint32_t dropped = (uint32_t)gcall3(c, 0x46fb20, acd, 0xfffff071u, 0);
+            *c = saved;
+            if (dropped) { c->x[0] = 0; return 1; }
         }
         if (getenv("D3_MODS_LOG")) { static int n; if (n++ < 20) LOG("[d3mods] auto pickup: item %#x\n", LD32(c->x[0] + 0x3c)); }
         c->x[0] = 1;
@@ -1579,11 +1721,12 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
     }
     case MAIN + F_CURRENCY: {  // (GitHub #22) ActorCommonData::ModifyCurrencyAmount(ACD *, int64 amount, CurrencyType,
         // GoldModifiedReason, BOOL no sound): gold (type 0) picked up - reason 12 (main+0x48f54c: what a hidden test fight
-        // logged for every pile on the ground) or 0 (main+0x4932cc, a gold item's own pickup). Not what vendors pay, quest
-        // rewards, or anything taken away.
+        // logged for every pile on the ground). Not what vendors pay, quest rewards, or anything taken away. (Reason 0,
+        // main+0x4932cc, is not a pickup: sRestoreItem gives a loading hero the gold it was saved with as an item.)
         // Materials Multiplier (GitHub #26): crafting materials are currencies too - a Torment XVI fight logged type 6, one
         // at a time with reason 12 like gold piles (Death's Breath) - so every gain of type 3 and up is multiplied, whatever
-        // its reason (pickups, salvage, caches); not gold (0), blood shards (1) or platinum (2), and nothing taken away
+        // its reason (pickups, salvage, caches); not gold (0), blood shards (1) or platinum (2), and nothing taken away. Not
+        // what a loading hero gets back from its save either (reason 0x13, main+0x492774), nor a trade's (0xa)
         if (g_gold == 1 && g_mats == 1) return 0;
         int64_t v = (int64_t)c->x[1];
         uint32_t type = (uint32_t)c->x[2], why = (uint32_t)c->x[3];
@@ -1592,10 +1735,10 @@ int d3_mods_fn(Cpu *c, uint64_t addr) {
         int mult;
         if (v <= 0) return 0;
         if (type == 0) {
-            if (g_gold == 1 || (why != 0 && why != 12)) return 0;
+            if (g_gold == 1 || why != 12) return 0;
             mult = g_gold;
         } else if (type >= 3) {
-            if (g_mats == 1) return 0;
+            if (g_mats == 1 || why == 0x13 || why == 0xa) return 0;
             mult = g_mats;
         } else return 0;
         c->x[1] = (uint64_t)(v > INT64_MAX / 4 / mult ? INT64_MAX / 4 : v * mult);

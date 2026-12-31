@@ -25,7 +25,13 @@ The save editor that comes with each release (see [Save editor](#save-editor-d3-
 
 ![D3 Studio Recomp save editor](docs/images/save_editor.png)
 
-## What's new in v1.12.4 (2026-12-30)
+## What's new in v1.12.5 (2026-12-31)
+- Fixed: the loading screen never ended with Keep Heroes Across Seasons and a hero of an older season.
+- Fixed: after Socket Any Gem Anywhere was turned off, gems came out of items they normally don't fit in.
+- Fixed: with Auto Pickup, an item you dropped jumped back into the bag.
+- (v1.12.4) Everything below.
+
+### v1.12.4 (2026-12-30)
 - Fixed: God Mode didn't work after loading until you entered another area. The same goes for the bigger stash, Unlock All
   Cosmetics and the amiibo Portal item. (#78)
 - (v1.12.3) Everything below.
